@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Runtime config (contains user paths/rules)
+backend/qdd_config.json
+backend/py_path.txt
+backend/users.json
+backend/scan_cache.json
+backend/run.log
+
+# Build
+.build/
+dist/
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log

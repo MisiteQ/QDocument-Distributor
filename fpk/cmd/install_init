@@ -1,0 +1,14 @@
+#!/bin/bash
+# QDD 安装前检查：确认系统 python3 可用且 >= 3.10（后端使用了 3.10 语法）
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "错误：系统中未找到 python3，无法安装 QDD。请先在应用中心安装 Python 运行环境。" > "$TRIM_TEMP_LOGFILE"
+    exit 1
+fi
+pyver=$(python3 -c 'import sys;print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo "0.0")
+major=${pyver%%.*}; minor=${pyver##*.}
+if [ "$major" -lt 3 ] || { [ "$major" -eq 3 ] && [ "$minor" -lt 10 ]; }; then
+    echo "错误：QDD 需要 Python 3.10+，当前系统 python3 为 ${pyver}。" > "$TRIM_TEMP_LOGFILE"
+    exit 1
+fi
+echo "python3 环境检查通过: $(command -v python3)（${pyver}）"
+exit 0

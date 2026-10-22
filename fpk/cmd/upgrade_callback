@@ -1,0 +1,17 @@
+#!/bin/bash
+# ============================================================
+# QDD 升级后处理：重建桌面 UI 软链接、修复可执行权限；
+# 配置 / 用户 / 扫描缓存都在 TRIM_PKGVAR，升级自动保留。
+# ============================================================
+APP_BASE="/var/apps/${TRIM_APPNAME:-qdd}"
+APP_DEST="${TRIM_APPDEST}"
+if [ -d "${APP_DEST}/ui" ] && [ ! -e "${APP_BASE}/ui" ]; then
+    ln -s "${APP_DEST}/ui" "${APP_BASE}/ui" 2>/dev/null || true
+fi
+chmod +x "${APP_DEST}/server.py" 2>/dev/null || true
+# 同步 manifest 到应用目录（升级后版本号以 /var/apps/ 的权威 manifest 为准）
+if [ -f "${APP_BASE}/manifest" ]; then
+    cp -f "${APP_BASE}/manifest" "${APP_DEST}/manifest" 2>/dev/null || true
+fi
+mkdir -p "${TRIM_PKGVAR}/data" 2>/dev/null || true
+exit 0

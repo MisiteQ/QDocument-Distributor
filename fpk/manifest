@@ -1,0 +1,17 @@
+appname=qdd
+version=1.0.6
+display_name=QDD 文档分发
+desc=轻量文档分发管理工具：多目录扫描、按类型与关键词自动分类、多条件筛选、全类型在线预览（图片/PDF/Word/Excel/PPT/文本/音视频）、批量打包下载、Excel 导出、文件上传，内置多用户与目录授权，适合团队在 NAS 上共享与分发资料。首次安装默认管理员账号 admin，密码 admin123，登录后请立即修改。
+source=thirdparty
+platform=x86
+maintainer=Misite齊
+maintainer_url=https://github.com/MisiteQ
+distributor=Misite齊
+distributor_url=https://github.com/MisiteQ
+os_min_version=0.9.0
+service_port=9585
+checkport=true
+ctl_stop=true
+desktop_uidir=ui
+desktop_applaunchname=qdd.Application
+changelog=1.0.6 修复中继模式点「网页打开」仍带端口（按钮硬拼 http://+hostname+:端口，中继子域名加端口反而走不通，改为直接用 window.location.href 新标签打开，fnMonitor 同款）；修复保存目录配置时每次都误弹「端口已切换」引导（中继子域名不带端口，location.port 空→443 永远不等于 9585，URL 又硬拼 http://+hostname+:端口在 HTTPS/中继场景也是错的，整段弹窗移除，保存后只留 toast 提示）。1.0.5 修复公网域名+端口打不开：后端监听改为 IPv4+IPv6 双栈（AF_INET6+IPV6_V6ONLY=0 单 socket 同时收 IPv4/IPv6，无 IPv6 时自动回退），运营商/中继解析到 IPv6 的场景现在能正常连接。1.0.4 修复中继/公网打不开：应用启动时把桌面入口端口同步进 fnOS 应用中心数据库（fnMonitor 同款——桌面点击与中继子域名映射由数据库决定，磁盘 ui/config 仅在安装/升级时被物化；旧版套接字模式的非端口型入口一并拉齐为端口模式），桌面图标、中继、公网域名统一按 9585 打开。1.0.3 网页直连端口可自定义（默认 9585），局域网/公网转发/自建代理直连；窄窗口头部适配；帮助与关于面板。1.0.2 上传进度、批量打包进度、导出所选资料、网页打开、帮助与关于面板；下载/导出经网关改 POST 解决 414/401。1.0.1 修复批量下载/导出 414+401、fpk 首次安装内置关键词规则丢失、扫描缓存加规则指纹。1.0.0 首个飞牛 fpk 版本：双监听入口、多目录扫描、按类型+关键词自动分类、多条件筛选、全类型在线预览、批量打包/导出、文件上传、多用户与目录授权。开发者：Misite齊（https://github.com/MisiteQ）

@@ -1,0 +1,13 @@
+{
+    ".url": {
+        "qdd.Application": {
+            "title": "QDD 文档分发",
+            "icon": "images/icon-{0}.png",
+            "type": "iframe",
+            "protocol": "http",
+            "port": "9585",
+            "url": "/",
+            "allUsers": true
+        }
+    }
+}

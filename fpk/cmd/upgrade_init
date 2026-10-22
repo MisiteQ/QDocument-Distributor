@@ -1,0 +1,11 @@
+#!/bin/bash
+# QDD 升级前处理
+# 打升级窗口标记：部分版本的应用中心在覆盖安装时会顺带触发卸载钩子，
+# 没有这个标记时卸载回调可能清掉用户数据 —— 升级绝不该丢配置与扫描缓存。
+date +%s > /tmp/qdd-upgrading 2>/dev/null || true
+
+# 清掉网关套接字：旧进程被停止后残留的文件会让新进程无法 bind 同名套接字
+if [ -n "${TRIM_APPDEST}" ]; then
+    rm -f "${TRIM_APPDEST}/${TRIM_APPNAME:-qdd}.sock" 2>/dev/null || true
+fi
+exit 0

@@ -1,0 +1,1614 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QDD - Document Distributor</title>
+<script>window.__QDD_VERSION__ = '%%QDD_VERSION%%';</script>
+<script>
+/* 网关相对路径基准守卫。
+   飞牛桌面经统一网关打开时，iframe 文档 URL 是 /app/qdd（无尾斜杠），
+   浏览器把相对路径基准算成 /app/，vendor/*.js 会变成 /app/vendor/*.js → 404。
+   必须在所有 link / script 之前同步注入 <base>（写成 type="module" 就太晚，
+   模块脚本延迟执行，资源请求早已发出）。 */
+(function () {
+  var p = window.location.pathname;
+  if (p === '/' || p.charAt(p.length - 1) === '/') return;
+  var last = p.substring(p.lastIndexOf('/') + 1);
+  if (last.indexOf('.') !== -1) return;   // 形如文件请求，不动
+  if (document.head) {
+    var base = document.createElement('base');
+    base.href = p + '/';
+    document.head.appendChild(base);
+  } else {
+    window.location.replace(p + '/' + window.location.search + window.location.hash);
+  }
+})();
+</script>
+<script>
+/* 启动诊断（同步内联，不依赖任何外部文件）。
+   外链 JS 自己加载失败时，写在它里面的错误界面永远不会执行，
+   页面就只剩一只永远转的圈。这里在 12 秒后把证据摆到启动页上。 */
+(function () {
+  var diag = { failed: [] };
+  window.__qddDiag = diag;
+  window.addEventListener('error', function (e) {
+    var t = e && e.target;
+    if (!t || !(t.src || t.href)) return;
+    diag.failed.push(String(t.src || t.href));
+  }, true);
+  window.__qddBootFail = function (msg) {
+    var boot = document.getElementById('boot');
+    if (!boot) return;
+    boot.hidden = false;
+    var d = document.getElementById('boot-detail');
+    if (d) { d.textContent = msg; d.style.display = 'block'; }
+    var r = document.getElementById('boot-retry');
+    if (r) r.style.display = 'inline-block';
+    var s = document.getElementById('boot-spin');
+    if (s) s.style.display = 'none';
+    var t = document.getElementById('boot-title');
+    if (t) t.textContent = 'QDD 启动失败';
+  };
+  setTimeout(function () {
+    var boot = document.getElementById('boot');
+    if (!boot || boot.hidden) return;
+    var lines = ['版本 ' + (window.__QDD_VERSION__ || '?'),
+                 '页面地址 ' + location.href];
+    lines.push(diag.failed.length
+      ? ('加载失败：' + diag.failed.join('  |  '))
+      : '前端脚本未执行（网络异常或缓存损坏）');
+    window.__qddBootFail(lines.join('\n'));
+  }, 12000);
+})();
+</script>
+<link rel="icon" href="favicon.png">
+<link rel="stylesheet" href="vendor/element-plus.css?v=2.8.8">
+<style>
+  /* 启动遮罩 + hidden 兜底。
+     作者样式里的 display 会架空 UA 默认的 [hidden]{display:none}，
+     少了这条 !important，遮罩可能永远盖着应用，而控制台一片干净。 */
+  [hidden]{display:none!important;}
+  .boot{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;
+    background:linear-gradient(180deg,#eef3fb,#f2f5fb);}
+  .boot-card{text-align:center;padding:28px 34px;background:#fff;border-radius:16px;
+    box-shadow:0 12px 40px rgba(30,60,140,.12);max-width:720px;}
+  .boot-logo{font-size:40px;margin-bottom:6px;}
+  .boot-title{font-size:16px;font-weight:700;color:#1f2d3d;margin-bottom:12px;}
+  .boot-spin{width:26px;height:26px;margin:0 auto;border:3px solid #dbe6f7;border-top-color:#2f6bff;
+    border-radius:50%;animation:bootspin .9s linear infinite;}
+  @keyframes bootspin{to{transform:rotate(360deg)}}
+  .boot-detail{max-width:640px;max-height:220px;overflow:auto;text-align:left;white-space:pre-wrap;
+    word-break:break-all;font-size:12px;line-height:1.7;color:#a33;background:#fff5f5;
+    border:1px solid #ffd6d6;border-radius:8px;padding:10px 12px;margin:12px 0 0;}
+  .boot-retry{margin-top:14px;border:none;border-radius:8px;background:#2f6bff;color:#fff;
+    font-size:14px;padding:9px 22px;cursor:pointer;}
+  .boot-ver{font-size:12px;color:#9aa7bd;margin-top:12px;}
+  .ver-badge{font-size:11px;padding:1px 7px;border-radius:9px;background:rgba(255,255,255,.16);
+    border:1px solid rgba(255,255,255,.28);}
+  :root {
+    --qdd-primary: #2f6bff; --qdd-primary-2: #4f8bff; --qdd-bg: #f2f5fb;
+    --qdd-card: #ffffff; --qdd-shadow: 0 6px 22px rgba(30,60,140,.08);
+    --qdd-text: #1f2d3d; --qdd-text-sub: #7a8aa5;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    background: linear-gradient(180deg, #eef3fb 0%, var(--qdd-bg) 40%, var(--qdd-bg) 100%);
+    color: var(--qdd-text); min-height: 100vh;
+  }
+  #app { max-width: 1400px; margin: 0 auto; padding: 20px 22px 40px; }
+
+  .qdd-header {
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: 10px 18px;          /* 窄窗口时按钮排换行，不互相挤压 */
+    background: linear-gradient(120deg, #1d4ed8 0%, #3b82f6 55%, #5ea2ff 100%);
+    color: #fff; padding: 18px 24px; border-radius: 16px;
+    box-shadow: 0 10px 28px rgba(45,106,255,.28); margin-bottom: 18px;
+  }
+  .qdd-header .brand { display: flex; align-items: center; gap: 14px; flex: 1 1 300px; min-width: 0; }
+  .qdd-logo { width: 44px; height: 44px; border-radius: 12px; flex-shrink: 0; display:flex; align-items:center;
+    justify-content:center; background: rgba(255,255,255,.18); font-size:22px;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.25); }
+  .qdd-header h1 { margin: 0; font-size: 20px; font-weight: 700; }
+  .qdd-header .sub { font-size: 12px; opacity:.85; margin-top:3px; }
+  .qdd-header .actions { display:flex; gap:10px; flex-wrap: wrap; align-items:center;
+    flex: 0 1 auto; justify-content: flex-end; }
+  .qdd-header .actions .el-button { --el-button-bg-color: rgba(255,255,255,.16);
+    --el-button-border-color: rgba(255,255,255,.35); --el-button-text-color:#fff;
+    margin-left: 0 !important; flex-shrink: 0; }
+
+  .qdd-stats { display:grid; grid-template-columns:repeat(auto-fill,minmax(148px,1fr)); gap:12px; margin-bottom:18px; }
+  .stat-card { background:var(--qdd-card); border-radius:14px; padding:12px 15px; box-shadow:var(--qdd-shadow);
+    border-left:4px solid #ccc; transition:transform .15s ease, box-shadow .15s ease; cursor:pointer; }
+  .stat-card:hover { transform:translateY(-3px); box-shadow:0 10px 30px rgba(30,60,140,.14); }
+  .stat-card.active { box-shadow:0 0 0 2px var(--qdd-primary), 0 10px 26px rgba(45,106,255,.18); }
+  .stat-card .label { font-size:13px; color:var(--qdd-text-sub); display:flex; align-items:center; gap:6px; }
+  .stat-card .num { font-size:24px; font-weight:800; line-height:1.15; }
+  .stat-card.total .num { color:var(--qdd-primary); }
+
+  .qdd-filter { background:var(--qdd-card); border-radius:14px; padding:15px 18px; margin-bottom:12px;
+    box-shadow:var(--qdd-shadow); display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
+  .qdd-filter .spacer { flex:1; }
+  .qdd-toolbar { display:flex; align-items:center; gap:12px; justify-content:flex-end;
+    background:var(--qdd-card); border-radius:14px; padding:10px 18px; margin-bottom:18px; box-shadow:var(--qdd-shadow); }
+  .qdd-toolbar .tip { color:#7a8aa5; font-size:13px; margin-right:auto; }
+  /* 帮助文档排版 */
+  .help-doc { font-size:13px; color:#3d4f6b; line-height:1.85; max-height:62vh; overflow:auto; padding-right:6px; }
+  .help-doc h4 { margin:16px 0 6px; font-size:14px; color:#1f2d4d; }
+  .help-doc h4:first-child { margin-top:0; }
+  .help-doc ul, .help-doc ol { padding-left:20px; margin:4px 0; }
+  .help-doc li { margin:4px 0; }
+  .help-doc code { background:#f2f5fb; border:1px solid #e3e9f4; border-radius:4px; padding:1px 5px; font-size:12px; color:#2f5fbf; }
+  .help-doc b { color:#1f2d4d; }
+
+  .qdd-warn-banner { display:flex; align-items:center; justify-content:center; gap:8px;
+    background:linear-gradient(90deg,#fff7ed,#fff); border:1px solid #f6c787; color:#b45309;
+    border-radius:12px; padding:13px 18px; margin-bottom:14px; font-size:14px; box-shadow:0 2px 10px rgba(180,83,9,.08); }
+  .qdd-warn-banner a { color:var(--qdd-primary); font-weight:600; cursor:pointer; text-decoration:underline; margin-left:4px; }
+  .qdd-warn-banner a:hover { opacity:.8; }
+
+  .qdd-table { background:var(--qdd-card); border-radius:14px; padding:6px 18px 14px; box-shadow:var(--qdd-shadow); }
+  .qdd-table :deep(.el-table){ --el-table-header-bg-color:#f5f8ff; --el-table-header-text-color:#3a4a63;
+    --el-table-border-color:#eef1f8; --el-table-row-hover-bg-color:#f4f8ff; }
+  .qdd-table :deep(.el-table th.el-table__cell){ font-weight:600; }
+  .qdd-dirs { background:var(--qdd-card); border-radius:14px; padding:14px 18px; margin-bottom:18px; box-shadow:var(--qdd-shadow); }
+  .qdd-dirs .dir-head { font-size:14px; font-weight:600; color:#3a4a63; margin-bottom:10px; }
+  .qdd-dirs .dir-list { display:flex; flex-wrap:wrap; gap:10px; }
+  .qdd-dirs .dir-item { display:flex; align-items:center; gap:8px; padding:8px 14px; border:1px solid #e6ebf5;
+    border-radius:10px; cursor:pointer; background:#fbfcfe; transition:all .15s; max-width:100%; }
+  .qdd-dirs .dir-item:hover { border-color:var(--qdd-primary); background:#f0f6ff; transform:translateY(-2px); }
+  .qdd-dirs .dir-name { font-weight:600; color:#2b3a55; }
+  .qdd-dirs .dir-path { color:#9aa7bf; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:340px; }
+
+  .tag-doc{--el-tag-bg-color:#e8f2ff;--el-tag-border-color:#bcd8ff;--el-tag-text-color:#1d5cce;}
+  .tag-img{--el-tag-bg-color:#e9f9ee;--el-tag-border-color:#bfe8cc;--el-tag-text-color:#1f9d50;}
+  .tag-vid{--el-tag-bg-color:#fdeeee;--el-tag-border-color:#f6c6c6;--el-tag-text-color:#d03a3a;}
+  .tag-aus{--el-tag-bg-color:#fef3e4;--el-tag-border-color:#f6d5a3;--el-tag-text-color:#cf7d17;}
+  .tag-zip{--el-tag-bg-color:#eef0f4;--el-tag-border-color:#d5dae3;--el-tag-text-color:#5b6b84;}
+  .tag-code{--el-tag-bg-color:#e6f8fb;--el-tag-border-color:#b3e6ef;--el-tag-text-color:#0e88a0;}
+  .tag-inst{--el-tag-bg-color:#fff3e6;--el-tag-border-color:#ffd9ae;--el-tag-text-color:#e07a00;}
+  .tag-other{--el-tag-bg-color:#f3f4f6;--el-tag-border-color:#e0e2e7;--el-tag-text-color:#6b7280;}
+
+  .file-cell{display:flex;align-items:center;gap:8px;}
+  .file-cell .fname{font-weight:500;color:#2b3a55;}
+  .file-cell .ext-badge{font-size:11px;color:var(--qdd-text-sub);}
+  .row-actions{display:flex;gap:6px;}
+  .qdd-grid{width:100%;border-collapse:collapse;font-size:14px;table-layout:fixed;}
+  .qdd-grid thead th{background:#f5f8ff;color:#3a4a63;font-weight:600;text-align:left;padding:10px 14px;
+    border-bottom:2px solid #eef1f8;white-space:nowrap;}
+  .qdd-grid tbody td{padding:9px 14px;border-bottom:1px solid #f0f2f8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .qdd-grid tbody tr:hover{background:#f4f8ff;}
+  .qdd-grid tbody tr:nth-child(even){background:#fafbfe;}
+  .qdd-grid .fname{font-weight:500;color:#2b3a55;}
+  .qdd-grid .ext{color:#9aa7bf;font-size:12px;margin-left:4px;}
+  .qdd-grid td:first-child,.qdd-grid th:first-child{width:44px;text-align:center;}
+  .qdd-grid td:first-child{overflow:visible;}
+  .qdd-grid .op a{color:#2f6bff;cursor:pointer;margin-right:14px;font-size:13px;text-decoration:none;}
+  .qdd-grid .op a:hover{text-decoration:underline;}
+  .qdd-grid th.srt{cursor:pointer;user-select:none;}
+  .qdd-grid th.srt:hover{color:var(--qdd-primary);}
+  .qdd-grid th.srt .arr{font-size:10px;margin-left:3px;color:var(--qdd-primary);}
+  .qdd-grid th{position:relative;}
+  .qdd-grid .qdd-resizer{position:absolute;right:-4px;top:0;width:8px;height:100%;cursor:col-resize;z-index:5;border-right:2px solid transparent;}
+  .qdd-grid .qdd-resizer:hover,.qdd-grid .qdd-resizer:active{border-right-color:rgba(29,92,206,.4);}
+  .qdd-grid td{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .ext-badge{margin-left:6px;font-size:11px;color:#5c6b84;background:#eef2f9;border:1px solid #e0e6f0;border-radius:4px;padding:1px 6px;white-space:nowrap;vertical-align:middle;}
+  /* Excel / xlsx preview */
+  .sheet-block{ margin-bottom:18px; }
+  .sheet-block h4{ margin:0 0 8px; font-size:14px; color:#2b3a55; display:flex; align-items:center; gap:8px; }
+  .sheet-block h4::before{ content:''; width:4px; height:16px; border-radius:2px; background:var(--qdd-primary); display:inline-block; }
+  .xlsx-scroll{ overflow:auto; max-height:62vh; border:1px solid #e2e8f3; border-radius:8px; box-shadow:0 1px 4px rgba(31,45,90,.05); }
+  .xlsx-scroll table{ border-collapse:collapse; font-size:13px; color:#2b3a55; }
+  .xlsx-scroll table td,.xlsx-scroll table th{ border:1px solid #e6ebf4; padding:7px 11px; white-space:nowrap; }
+  .xlsx-scroll table th{ background:#f2f6ff; font-weight:600; color:#33415c; position:sticky; top:0; z-index:2; }
+  .xlsx-scroll table tr:nth-child(even) td{ background:#fafcff; }
+  .xlsx-scroll table tr:hover td{ background:#eff5ff; }
+  .qdd-pager{display:flex;justify-content:flex-end;margin-top:14px;}
+  .qdd-empty{padding:40px 0;text-align:center;color:var(--qdd-text-sub);}
+
+  /* grouped view */
+  .group-block { margin-bottom: 18px; }
+  .group-title { display:flex; align-items:center; gap:8px; font-size:14px; font-weight:600;
+    color:#3a4a63; padding:8px 6px; margin-bottom:6px; }
+  .group-title .dot{ width:8px;height:8px;border-radius:2px;display:inline-block; }
+  .group-title .cnt{ color:var(--qdd-text-sub); font-weight:400; font-size:12px; }
+
+  /* preview */
+  .preview-body{ max-height:72vh; overflow:auto; background:#fff; }
+  .preview-img{ max-width:100%; max-height:66vh; width:auto; height:auto; object-fit:contain; display:block; margin:0 auto; border-radius:8px; }
+  .preview-iframe{ width:100%; height:70vh; border:none; border-radius:8px; }
+  .preview-media{ width:auto; max-width:100%; max-height:66vh; object-fit:contain; display:block; margin:0 auto; border-radius:8px; }
+  .preview-text{ white-space:pre-wrap; word-break:break-all; font-family:Consolas,Menlo,monospace;
+    font-size:13px; line-height:1.6; padding:14px; background:#fafbfe; border-radius:8px; color:#2b3a55; max-height:70vh; overflow:auto; }
+  .preview-office{ width:100%; }
+
+  /* 窄窗口适配：头部整体换行，标题单行不挤压 logo，按钮两排放得下 */
+  @media (max-width:900px){
+    .qdd-header h1{ font-size:16px; }
+    .qdd-header{ padding:14px 16px; }
+    .qdd-header .actions .el-select{ width:200px !important; }
+  }
+  @media (max-width:640px){
+    .qdd-header{ flex-direction:column; align-items:stretch; }
+    .qdd-header .brand{ flex: 0 0 auto; }   /* column 方向 flex:1 会作用到高度，必须重置 */
+    .qdd-header .actions{ justify-content:flex-start; }
+    .qdd-header .actions .el-select{ width:100% !important; flex:1; }
+    .qdd-header h1{ font-size:15px; }
+  }
+
+  /* 登录界面 */
+  .login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;
+    background:linear-gradient(135deg,#1f3a5f 0%,#3d6aa5 55%,#5a8fd0 100%);}
+  .login-card{width:360px;padding:40px 36px;background:#fff;border-radius:16px;box-shadow:0 18px 50px rgba(0,20,60,.35);text-align:center;}
+  .login-logo{width:56px;height:56px;margin:0 auto 14px;}
+  .login-card h1{margin:0 0 4px;font-size:20px;color:#1f3a5f;}
+  .login-card>p{margin:0 0 24px;font-size:13px;color:#7a8aa5;}
+  .login-card input{display:block;width:100%;box-sizing:border-box;padding:11px 14px;margin-bottom:12px;border:1px solid #d9e0ea;border-radius:8px;font-size:14px;color:#2b3a55;outline:none;transition:.2s;}
+  .login-card input:focus{border-color:#3d6aa5;box-shadow:0 0 0 3px rgba(61,106,165,.15);}
+  .login-card button{width:100%;padding:11px;border:none;border-radius:8px;background:linear-gradient(135deg,#3d6aa5,#5a8fd0);color:#fff;font-size:15px;font-weight:600;cursor:pointer;transition:.2s;}
+  .login-card button:hover{transform:translateY(-1px);box-shadow:0 6px 16px rgba(61,106,165,.4);}
+  .login-err{margin:12px 0 0;color:#e05252;font-size:13px;}
+
+  /* 后台管理 */
+  .admin-sec{border:1px solid #e6ebf3;border-radius:10px;padding:14px;margin-bottom:14px;background:#fbfcfe;}
+  .admin-sec h3{margin:0 0 12px;font-size:15px;color:#1f3a5f;}
+  .admin-add{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;}
+  .admin-add input,.admin-add select{padding:8px 10px;border:1px solid #d9e0ea;border-radius:7px;font-size:13px;color:#2b3a55;}
+  .admin-add button,.admin-row button,.admin-line button{padding:7px 14px;border:none;border-radius:7px;background:#3d6aa5;color:#fff;font-size:13px;cursor:pointer;}
+  .admin-add button:hover,.admin-row button:hover,.admin-line button:hover{background:#2f5488;}
+  .admin-row button.del,.admin-line button.del{background:#e05252;}
+  .admin-row button.del:disabled,.admin-row button:disabled{background:#c5cdd8;cursor:not-allowed;}
+  .admin-list{max-height:300px;overflow:auto;border:1px solid #e6ebf3;border-radius:8px;}
+  .admin-row{display:flex;align-items:center;gap:10px;padding:9px 12px;border-bottom:1px solid #f0f3f8;font-size:13px;}
+  .admin-row:last-child{border-bottom:none;}
+  .admin-row .u-name{font-weight:600;color:#1f3a5f;min-width:90px;}
+  .admin-row .u-role{font-size:12px;padding:2px 8px;border-radius:10px;background:#eef4fc;color:#3d6aa5;min-width:56px;text-align:center;}
+  .admin-row .u-role.admin{background:#fff3e0;color:#b8860b;}
+  .admin-row .u-dirs{flex:1;color:#5a6b85;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;}
+  .admin-line{margin-bottom:12px;font-size:13px;color:#2b3a55;}
+  .admin-line select,.admin-line input{padding:8px 10px;border:1px solid #d9e0ea;border-radius:7px;font-size:13px;color:#2b3a55;}
+  .admin-line .save{background:linear-gradient(135deg,#3d6aa5,#5a8fd0);}
+  .admin-dirs{display:flex;flex-direction:column;gap:8px;max-height:220px;overflow:auto;border:1px solid #e6ebf3;border-radius:8px;padding:10px;background:#fff;}
+  .admin-dirs label{display:flex;align-items:center;gap:8px;font-size:13px;color:#2b3a55;cursor:pointer;padding:4px 6px;border-radius:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .admin-dirs label:hover{background:#f2f6fc;}
+
+</style>
+</head>
+<body>
+<!-- 启动遮罩：前端脚本正常挂载后立即隐藏；12 秒仍未隐藏则显示失败证据 -->
+<div id="boot" class="boot">
+  <div class="boot-card">
+    <div class="boot-logo">📄</div>
+    <div class="boot-title" id="boot-title">QDD 正在启动…</div>
+    <div class="boot-spin" id="boot-spin"></div>
+    <pre class="boot-detail" id="boot-detail" style="display:none"></pre>
+    <button class="boot-retry" id="boot-retry" style="display:none" onclick="location.reload()">重新加载</button>
+    <div class="boot-ver">v%%QDD_VERSION%%</div>
+  </div>
+</div>
+<div id="app">
+  <!-- 登录界面 -->
+  <div class="login-wrap" v-if="!token">
+    <div class="login-card">
+      <div class="login-logo"><img src="favicon.png" alt="QDD" style="width:100%;height:100%;border-radius:12px;object-fit:cover;display:block"></div>
+      <h1>QDD · Document Distributor</h1>
+      <p>轻量文档分发管理工具</p>
+      <input v-model="loginUser" placeholder="用户名" @keyup.enter="doLogin">
+      <input type="password" v-model="loginPw" placeholder="密码" @keyup.enter="doLogin">
+      <button @click="doLogin">登 录</button>
+      <p v-if="loginErr" class="login-err">{{ loginErr }}</p>
+    </div>
+  </div>
+  <template v-else>
+    <div class="qdd-header">
+
+    <div class="brand">
+      <div class="qdd-logo"><img src="favicon.png" alt="QDD" style="width:100%;height:100%;border-radius:12px;object-fit:cover;display:block"></div>
+      <div>
+        <h1>QDD · Document Distributor</h1>
+        <div class="sub" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+          <span>轻量文档分发管理工具</span>
+          <span class="ver-badge">v%%QDD_VERSION%%</span>
+          <span v-if="scannedAt" style="color:rgba(255,255,255,0.8);padding-left:14px;border-left:1px solid rgba(255,255,255,0.35);">上次扫描：{{ scannedAtStr() }} · 共 {{ total }} 项</span>
+        </div>
+      </div>
+    </div>
+    <div class="actions">
+      <template v-if="role==='user'">
+        <el-select v-model="curRoot" placeholder="选择扫描目录" style="width:280px" @change="reload">
+          <el-option v-for="d in myDirs" :key="d.value" :label="d.label" :value="d.value" />
+        </el-select>
+      </template>
+      <template v-if="role==='admin'">
+        <el-button size="default" @click="openConfig">⚙ 目录配置</el-button>
+        <el-button size="default" @click="openAdmin">👥 后台管理</el-button>
+      </template>
+      <el-button type="primary" size="default" @click="doScan" :disabled="role==='user' && !curRoot">🔍 扫描目录</el-button>
+      <el-button size="default" @click="openInBrowser" title="在浏览器新标签页打开（与桌面同源，局域网 / 公网域名:端口 / 中继均可访问）">🌐 网页打开</el-button>
+      <el-button size="default" @click="openHelp('guide')">❓ 帮助</el-button>
+      <el-button size="default" @click="openPwd">🔑 改密码</el-button>
+      <el-button size="default" @click="openRename">🔀 改账号</el-button>
+      <el-button size="default" @click="logout">🚪 {{ username }}（{{ role==='admin' ? '管理员' : '用户' }}）</el-button>
+    </div>
+  </div>
+
+  <div class="qdd-stats" v-if="statsTotal">
+    <div class="stat-card total" :class="{active: !filter.category}" @click="filterByStat('')" title="点击查看全部">
+      <div class="label">📁 文件总数</div><div class="num">{{ statsTotal }}</div>
+    </div>
+    <div class="stat-card" v-for="(cnt,cat) in statsByCat" :key="cat"
+         :style="{ borderLeftColor: catColor(cat) }"
+         :class="{active: filter.category===cat}" @click="filterByStat(cat)" :title="'点击查看『'+cat+'』文件'">
+      <div class="label"><span :style="{display:'inline-block',width:10,height:10,borderRadius:3,background:catColor(cat)}"></span>{{ cat }}</div>
+      <div class="num" :style="{color:catColor(cat)}">{{ cnt }}</div>
+    </div>
+  </div>
+
+  <div class="qdd-filter">
+    <el-button v-if="folderStack.length" type="primary" plain @click="backFolder">⬅ 返回上级</el-button>
+    <el-input v-model="filter.q" placeholder="搜索文件名 / 路径（自动筛选）" clearable style="width:240px"
+              @input="onSearchInput" @keyup.enter="applySearch">
+      <template #prefix><span style="color:#a8b3c7">🔍</span></template>
+    </el-input>
+    <el-select v-model="filter.category" placeholder="类型分类" clearable style="width:130px" @change="reload">
+      <el-option v-for="c in categories" :key="c" :label="c" :value="c" />
+    </el-select>
+    <el-select v-model="filter.kw_category" placeholder="关键词分类" clearable style="width:140px" @change="reload">
+      <el-option v-for="c in kwCategories" :key="c" :label="c" :value="c" />
+    </el-select>
+    <el-date-picker v-model="dateRange" type="daterange" range-separator="至"
+                    start-placeholder="开始日期" end-placeholder="结束日期"
+                    value-format="YYYY-MM-DD" style="width:250px" @change="reload" />
+    <el-button type="primary" plain @click="reload">筛选</el-button>
+    <el-button @click="resetFilter">重置</el-button>
+  </div>
+
+  <div class="qdd-toolbar">
+    <span class="tip" v-if="selectedPaths.length">已选 {{ selectedPaths.length }} 项</span>
+    <span class="tip" v-else>勾选文件后可批量下载</span>
+    <el-button type="danger" plain :disabled="!selectedPaths.length" @click="batchDownload">
+      ⬇ 批量下载{{ selectedPaths.length ? ' ('+selectedPaths.length+')' : '' }}</el-button>
+    <el-upload action="#" :show-file-list="false" :http-request="doUpload" :disabled="upState.active" multiple>
+      <el-button type="success" plain :disabled="upState.active">
+        {{ upState.active ? '⏳ 上传中 ' + upState.percent + '%' : '⬆ 上传文件' }}</el-button>
+    </el-upload>
+    <el-button type="warning" plain @click="doExport">
+      📥 导出 Excel{{ selectedPaths.length ? ' ('+selectedPaths.length+')' : '' }}</el-button>
+  </div>
+
+  <!-- 任务状态浮层：上传 / 批量打包（固定右下角，避免误操作） -->
+  <div v-if="zipState.active || upState.active"
+       style="position:fixed;right:22px;bottom:22px;z-index:3000;width:350px;background:#fff;border-radius:12px;box-shadow:0 10px 30px rgba(16,32,64,.18);border:1px solid #e3e9f4;padding:14px 16px;">
+    <div v-if="zipState.active" :style="{marginBottom: upState.active ? '14px' : '0'}">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;color:#1f2d4d;margin-bottom:8px;">
+        <span>📦 打包中 {{ zipState.done }}/{{ zipState.total }} 个文件</span>
+        <a @click="cancelZip" style="color:#e5686a;cursor:pointer;font-size:12px;white-space:nowrap;">取消</a>
+      </div>
+      <el-progress :percentage="zipState.percent" :stroke-width="8" :show-text="false" />
+      <div style="font-size:12px;color:#7b8aa6;margin-top:6px;">已处理 {{ zipState.percent }}% · 完成后自动开始下载</div>
+    </div>
+    <div v-if="upState.active">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;color:#1f2d4d;margin-bottom:8px;">
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:250px;" :title="upState.name">
+          ⬆ 上传中 {{ upState.index }}/{{ upState.count }} · {{ upState.name }}</span>
+        <a @click="cancelUpload" style="color:#e5686a;cursor:pointer;font-size:12px;white-space:nowrap;">取消</a>
+      </div>
+      <el-progress :percentage="upState.percent" :stroke-width="8" :show-text="false" />
+      <div style="font-size:12px;color:#7b8aa6;margin-top:6px;">
+        {{ fmtSize(upState.loaded) }} / {{ fmtSize(upState.size) }} · {{ upState.percent }}%
+        <span v-if="upState.count > 1" style="margin-left:8px;">（本批共 {{ upState.count }} 个）</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 首次配置 / 目录无效引导 -->
+  <div v-if="dirInvalid" class="qdd-warn-banner">
+    <span>⚠️ 当前扫描目录暂无文件，或目录不存在/未设置。</span>
+    <a @click="openConfig">点这里检查或重新配置扫描目录</a>
+  </div>
+
+  <!-- matched folders (搜索时匹配名字的文件夹) -->
+  <div v-if="filter.q && matchedDirs.length && !folderStack.length" class="qdd-dirs">
+    <div class="dir-head">📁 匹配的文件夹（{{ matchedDirs.length }} 个，点击查看该目录内容）</div>
+    <div class="dir-list">
+      <div class="dir-item" v-for="d in matchedDirs" :key="d" @click="browseFolder(d)" :title="'查看 '+d">
+        <span>🗂️</span>
+        <span class="dir-name">{{ baseName(d) }}</span>
+        <span class="dir-path">{{ d }}</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- subfolders of current browsing directory -->
+  <div v-if="subdirs.length" class="qdd-dirs">
+    <div class="dir-head">📂 当前目录下的文件夹（{{ subdirs.length }} 个，点击进入）</div>
+    <div class="dir-list">
+      <div class="dir-item" v-for="s in subdirs" :key="s" @click="browseFolder(s)" :title="'进入 '+s">
+        <span>📂</span>
+        <span class="dir-name">{{ baseName(s) }}</span>
+        <span class="dir-path">{{ s }}</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- grouped result (归集显示：搜索/筛选后按类型分组) -->
+  <div v-if="filterActive && grouped.length" class="group-block">
+    <div class="group-block" v-for="g in grouped" :key="g.cat">
+      <div class="group-title">
+        <span class="dot" :style="{background:catColor(g.cat)}"></span>
+        {{ g.cat }} <span class="cnt">共 {{ g.items.length }} 项</span>
+      </div>
+      <div class="qdd-table">
+        <table class="qdd-grid">
+          <thead><tr><th><input type="checkbox" :checked="allSelectedIn(g.items)" @change="toggleAllIn(g.items, $event.target.checked)"></th><th>文件名</th><th>所属文件夹</th><th>关键词</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead>
+          <tbody>
+            <tr v-for="row in g.items" :key="row.path">
+              <td><input type="checkbox" :checked="isSelected(row.path)" @change="toggleSelect(row, $event.target.checked)"></td>
+              <td><el-tooltip :content="row.name" placement="top"><span class="fname">{{ stripExt(row.name) }}</span></el-tooltip><span class="ext">{{ row.ext }}</span></td>
+              <td class="folder">{{ folderOf(row) }}</td>
+              <td><el-tooltip :content="row.keyword_category || ''" placement="top"><el-tag v-if="row.keyword_category" size="small" type="success">{{ row.keyword_category }}</el-tag><span v-else style="color:#c3cad6">-</span></el-tooltip></td>
+              <td>{{ row.size_human }}</td>
+              <td>{{ row.mtime_str }}</td>
+              <td class="op"><a @click="preview(row)">预览</a><a @click="download(row)">下载</a></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- normal view -->
+  <div v-else class="qdd-table">
+    <table class="qdd-grid">
+      <thead><tr>
+        <th><input type="checkbox" :checked="allSelected()" @change="toggleAll($event.target.checked)"></th>
+        <th class="srt" @click="toggleSort('name')">文件名<span class="arr" v-if="sortField==='name'">{{sortDir==='asc'?'▲':'▼'}}</span></th>
+        <th class="srt" @click="toggleSort('folder')">所属文件夹<span class="arr" v-if="sortField==='folder'">{{sortDir==='asc'?'▲':'▼'}}</span></th>
+        <th class="srt" @click="toggleSort('category')">类型<span class="arr" v-if="sortField==='category'">{{sortDir==='asc'?'▲':'▼'}}</span></th>
+        <th class="srt" @click="toggleSort('keyword_category')">关键词分类<span class="arr" v-if="sortField==='keyword_category'">{{sortDir==='asc'?'▲':'▼'}}</span></th>
+        <th class="srt" @click="toggleSort('size')">大小<span class="arr" v-if="sortField==='size'">{{sortDir==='asc'?'▲':'▼'}}</span></th>
+        <th class="srt" @click="toggleSort('mtime')">修改时间<span class="arr" v-if="sortField==='mtime'">{{sortDir==='asc'?'▲':'▼'}}</span></th>
+        <th>操作</th>
+      </tr></thead>
+      <tbody>
+        <tr v-for="row in items" :key="row.path">
+          <td><input type="checkbox" :checked="isSelected(row.path)" @change="toggleSelect(row, $event.target.checked)"></td>
+          <td><el-tooltip :content="row.name" placement="top"><span class="fname">{{ stripExt(row.name) }}</span></el-tooltip><span class="ext">{{ row.ext }}</span></td>
+          <td class="folder">{{ folderOf(row) }}</td>
+          <td><el-tooltip :content="row.category" placement="top"><el-tag size="small" :class="tagClass(row.category)" effect="light">{{ row.category }}</el-tag></el-tooltip><span class="ext-badge">{{ row.ext }}</span></td>
+          <td><el-tooltip :content="row.keyword_category || ''" placement="top"><el-tag v-if="row.keyword_category" size="small" type="success">{{ row.keyword_category }}</el-tag><span v-else style="color:#c3cad6">-</span></el-tooltip></td>
+          <td>{{ row.size_human }}</td>
+          <td>{{ row.mtime_str }}</td>
+          <td class="op"><a @click="preview(row)">预览</a><a @click="download(row)">下载</a></td>
+        </tr>
+      </tbody>
+    </table>
+    <div v-if="!items.length" class="qdd-empty">
+      <div style="font-size:34px;margin-bottom:8px">🗂️</div>
+      暂无文件，请先点击「目录配置」设置扫描目录，再点「扫描目录」
+    </div>
+  </div>
+
+  <div class="qdd-pager" v-if="total">
+    <el-pagination background layout="total, sizes, prev, pager, next"
+                   :total="total" v-model:current-page="filter.page"
+                   v-model:page-size="filter.page_size"
+                   :page-sizes="[20,50,100,200]"
+                   @current-change="reload" @size-change="reload" />
+  </div>
+
+  <!-- Preview dialog -->
+  <el-dialog v-model="previewVisible" :title="previewName" width="76%" top="4vh" destroy-on-close>
+    <div class="preview-body">
+      <img v-if="previewType==='img'" :src="previewUrl" class="preview-img" />
+      <iframe v-else-if="previewType==='pdf'" :src="previewUrl" class="preview-iframe"></iframe>
+      <video v-else-if="previewType==='video'" :src="previewUrl" class="preview-media" controls></video>
+      <audio v-else-if="previewType==='audio'" :src="previewUrl" class="preview-media" controls></audio>
+      <pre v-else-if="previewType==='text'" class="preview-text">{{ previewText }}</pre>
+      <div v-else-if="previewType==='office'" ref="officeHost" class="preview-office"></div>
+      <div v-else style="padding:30px 0; text-align:center; color:#7a8aa5;">加载中…</div>
+    </div>
+    <template #footer>
+      <el-button @click="previewVisible=false">关闭</el-button>
+      <el-button type="primary" :disabled="!previewRow" @click="previewRow && download(previewRow)">⬇ 下载</el-button>
+    </template>
+  </el-dialog>
+
+  <!-- 使用说明 / 关于 -->
+  <el-dialog v-model="helpVisible" width="780px" top="5vh" destroy-on-close>
+    <template #header>
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span style="font-size:18px;">{{ helpTab==='about' ? '关于 QDD' : '使用说明' }}</span>
+        <span style="font-size:12px;color:#8c98ad;">v%%QDD_VERSION%%</span>
+      </div>
+    </template>
+    <el-tabs v-model="helpTab">
+      <el-tab-pane label="📖 使用说明" name="guide">
+        <div class="help-doc">
+          <h4>① 首次使用（三步）</h4>
+          <ol>
+            <li>点右上角 <b>⚙ 目录配置</b>，添加要收纳的资料目录（可多个），保存后自动后台扫描；</li>
+            <li>需要收集新文件时，在同一页设置 <b>上传目录</b>，之后用工具栏 <b>⬆ 上传文件</b> 投递；</li>
+            <li>扫描完成后回到列表：搜索文件名、按类型/关键词分类/日期筛选，双击文件夹可进入。</li>
+          </ol>
+
+          <h4>② 查找资料</h4>
+          <ul>
+            <li><b>搜索框</b>：匹配文件名与路径，输入即筛（也匹配文件夹名，点结果可进入该目录）；</li>
+            <li><b>类型分类</b>：文档 / 图片 / 视频 / 音频 / 压缩包 / 代码 / 安装包（可在配置里改扩展名归属）；</li>
+            <li><b>关键词分类</b>：按文件名关键词归类，内置 15 组（合同、证书、发票、身份证、标书方案、测算预算、请示汇报、表格台账、会议纪要、通知公告、车辆设备、考核验收、现场图片、招标采购、专利证书），可在「目录配置」里增删；</li>
+            <li>点顶部 <b>分类统计卡片</b> 可一键筛选该类，再点一次取消。</li>
+          </ul>
+
+          <h4>③ 预览与下载</h4>
+          <ul>
+            <li><b>预览</b>：图片、PDF、Word、Excel、PPT、文本/代码、音视频均可在线预览（预览库本地化，无需外网）；</li>
+            <li><b>单个下载</b>：行尾「下载」；</li>
+            <li><b>批量下载</b>：勾选多个文件后点「⬇ 批量下载」，服务端后台打包，右下角显示 <b>打包中 x/y</b> 进度，完成后自动下载，可随时取消；</li>
+            <li><b>导出 Excel</b>：<b>勾选了就只导出勾选的资料</b>；未勾选时导出当前筛选结果，导出列包含文件名、相对路径、扩展名、类型分类、关键词分类、大小、修改时间。</li>
+          </ul>
+
+          <h4>④ 上传</h4>
+          <ul>
+            <li>上传进入「上传目录」，不污染原始资料目录；</li>
+            <li>大文件上传时，右下角显示 <b>上传中 x/y · 文件名 · 百分比 · 已传/总大小</b>，可点「取消」中断；</li>
+            <li>上传完成后自动触发扫描，新文件立刻出现在列表里。</li>
+          </ul>
+
+          <h4>⑤ 账号与权限（管理员）</h4>
+          <ul>
+            <li>首次部署使用默认管理员账号登录，<b>首次登录后请立即点右上角 🔑 改密码</b>；</li>
+            <li>「👥 后台管理」可新建普通用户，并为每个用户勾选可见目录——普通用户只能看到并搜索被授权的目录；</li>
+            <li>目录浏览、配置修改、用户管理仅管理员可用。</li>
+          </ul>
+
+          <h4>⑥ 打开方式</h4>
+          <ul>
+            <li>飞牛桌面图标打开的是内嵌窗口；需要全屏/多标签操作时，点右上角 <b>🌐 网页打开</b>，会在浏览器新标签页打开同一页面；</li>
+            <li><b>三种打开方式</b>（与桌面同一端口，默认 9585）：
+                ① 局域网 <code>http://NAS_IP:9585</code>；
+                ② 公网 / 域名：路由器端口转发后 <code>http://域名:9585</code>；
+                ③ 飞牛统一中继：fnConnect 开启后随桌面一起远程可用；
+                管理员可在「⚙ 目录配置 → 网页端口」另设直连端口（保存即生效，填 0 关闭自定义端口）；</li>
+          </ul>
+
+          <h4>⑦ 常见问题</h4>
+          <ul>
+            <li><b>页面白屏/资源加载失败</b>：启动看门狗会列出失败的文件与版本号，点「重新加载」；仍失败请检查应用是否正常运行；</li>
+            <li><b>升级后桌面图标报 10016</b>：飞牛对同版本号覆盖安装会走「跳过」路径，安装包版本号必须递增；</li>
+            <li><b>列表为空</b>：确认扫描目录存在且有文件，点「🔍 扫描目录」重扫；</li>
+            <li><b>升级后关键词分类变空</b>：规则已自动恢复，启动会自动重扫一次，稍等即可。</li>
+          </ul>
+        </div>
+      </el-tab-pane>
+      <el-tab-pane label="ℹ️ 关于" name="about">
+        <div style="text-align:center;padding:10px 0 4px;">
+          <img src="favicon.png" alt="QDD" style="width:76px;height:76px;border-radius:18px;box-shadow:0 6px 18px rgba(47,124,246,.25);" />
+          <h3 style="margin:14px 0 4px;color:#1f2d4d;font-size:19px;">QDD · 文档分发管理</h3>
+          <div style="color:#5f7292;font-size:13px;">为飞牛 fnOS 打造的本地文档分发管理工具 · <b>v%%QDD_VERSION%%</b></div>
+          <div style="color:#8c98ad;font-size:12px;margin-top:8px;line-height:1.7;">
+            纯本地运行：资料索引、账号与配置全部保存在 NAS 的应用数据目录中<br>
+            不上传任何文件到外网，重启/升级不丢数据
+          </div>
+          <div style="margin-top:16px;font-size:13px;color:#3d4f6b;line-height:1.9;">
+            作者 <a href="https://github.com/MisiteQ" target="_blank" rel="noopener noreferrer" style="color:#2f7cf6;text-decoration:none;font-weight:600;">Misite齊（@MisiteQ）</a><br>
+            技术栈 FastAPI · Vue 3 · Element Plus · openpyxl<br>
+            开源协议 MIT License
+          </div>
+          <div style="display:flex;gap:10px;justify-content:center;margin-top:18px;flex-wrap:wrap;">
+            <a href="https://github.com/MisiteQ" target="_blank" rel="noopener noreferrer"
+               style="display:inline-block;padding:8px 18px;border:1px solid #2f7cf6;border-radius:8px;color:#2f7cf6;text-decoration:none;font-size:13px;">GitHub 主页</a>
+            <button type="button" @click="helpTab='guide'"
+               style="padding:8px 18px;border:1px solid #d0d7e5;border-radius:8px;background:#fff;color:#3d4f6b;font-size:13px;cursor:pointer;">查看使用说明</button>
+          </div>
+          <div style="margin-top:18px;color:#a2adc0;font-size:11px;">
+            若本项目对你有帮助，欢迎在 GitHub 点个 Star ⭐
+          </div>
+        </div>
+      </el-tab-pane>
+    </el-tabs>
+  </el-dialog>
+
+  <!-- Config dialog -->
+  <el-dialog v-model="cfgVisible" title="目录配置" width="640px" destroy-on-close>
+    <el-form label-width="120px">
+      <div style="margin-bottom:14px;">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+          <span style="width:112px;flex-shrink:0;color:#2b3a55;font-size:14px;text-align:right;padding-right:8px;box-sizing:border-box;">扫描目录</span>
+          <span style="color:#909399;font-size:12px;">可添加多个目录，自动合并显示</span>
+        </div>
+        <div v-for="(root,i) in cfg.scan_roots" :key="i" style="display:flex;gap:8px;align-items:center;margin-bottom:8px;width:100%;">
+          <span style="width:112px;flex-shrink:0;"></span>
+          <input v-model="cfg.scan_roots[i]" placeholder="点击「浏览」选择文件夹" style="flex:1;min-width:0;box-sizing:border-box;border:1px solid #d0d7e5;border-radius:6px;padding:7px 10px;font-size:13px;height:34px;outline:none;" />
+          <button type="button" @click="openDirPicker('scan_roots', i)" style="flex-shrink:0;box-sizing:border-box;border:1px solid #2f7cf6;background:#2f7cf6;color:#fff;border-radius:6px;padding:0 16px;height:34px;font-size:13px;cursor:pointer;">浏览</button>
+          <button type="button" @click="cfg.scan_roots.splice(i,1)" style="flex-shrink:0;box-sizing:border-box;border:1px solid #f56c6c;background:#fff;color:#f56c6c;border-radius:6px;padding:0 12px;height:34px;font-size:13px;cursor:pointer;">删</button>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;width:100%;">
+          <span style="width:112px;flex-shrink:0;"></span>
+          <button type="button" @click="cfg.scan_roots.push('')" style="box-sizing:border-box;border:1px dashed #2f7cf6;background:#f5f9ff;color:#2f7cf6;border-radius:6px;padding:0 16px;height:34px;font-size:13px;cursor:pointer;">+ 添加扫描目录</button>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:22px;width:100%;">
+        <span style="width:112px;flex-shrink:0;color:#2b3a55;font-size:14px;text-align:right;padding-right:8px;box-sizing:border-box;">上传目录</span>
+        <input v-model="cfg.upload_dir" placeholder="点击「浏览」选择文件夹" style="flex:1;min-width:0;box-sizing:border-box;border:1px solid #d0d7e5;border-radius:6px;padding:7px 10px;font-size:13px;height:34px;outline:none;" />
+        <button type="button" @click="openDirPicker('upload_dir')" style="flex-shrink:0;box-sizing:border-box;border:1px solid #2f7cf6;background:#2f7cf6;color:#fff;border-radius:6px;padding:0 16px;height:34px;font-size:13px;cursor:pointer;">浏览</button>
+        <label style="display:flex;align-items:center;gap:5px;flex-shrink:0;font-size:13px;color:#2b3a55;cursor:pointer;">
+          <input type="checkbox" v-model="cfg.scan_upload" /> 扫描上传目录
+        </label>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:22px;width:100%;">
+        <span style="width:112px;flex-shrink:0;color:#2b3a55;font-size:14px;text-align:right;padding-right:8px;box-sizing:border-box;">自动扫描</span>
+        <input v-model.number="cfg.scan_interval_hours" type="number" min="0.1" step="0.5" style="width:76px;flex-shrink:0;box-sizing:border-box;border:1px solid #d0d7e5;border-radius:6px;padding:7px 10px;font-size:13px;height:34px;outline:none;" />
+        <span style="color:#909399;font-size:12px;">小时自动扫描一次（0 = 关闭；结果保存到程序目录，重启免重新扫描）</span>
+      </div>
+      <el-form-item label="扫描深度">
+        <el-input-number v-model="cfg.scan_depth" :min="0" :max="20" controls-position="right" style="width:140px" />
+        <span style="color:#909399;font-size:12px;margin-left:8px;">0 = 不限制</span>
+      </el-form-item>
+      <div style="display:flex;gap:8px;align-items:flex-start;margin-bottom:22px;width:100%;">
+        <span style="width:112px;flex-shrink:0;color:#2b3a55;font-size:14px;text-align:right;padding-right:8px;box-sizing:border-box;padding-top:7px;">网页端口</span>
+        <div style="flex:1;min-width:0;">
+          <input v-model.number="cfg.web_port" type="number" min="0" max="65535"
+                 style="width:90px;box-sizing:border-box;border:1px solid #d0d7e5;border-radius:6px;padding:7px 10px;font-size:13px;height:34px;outline:none;" />
+          <div style="color:#909399;font-size:12px;margin-top:6px;line-height:1.7;">
+            浏览器用 <b>http://NAS_IP:端口</b> 直连访问：局域网共享、公网端口转发、自建代理均可用；<br>
+            桌面图标固定走安装端口 <b>{{desktopPort}}</b>（局域网 / 公网域名:端口 / 飞牛中继都经它打开），此端口为其外的直连入口；<br>
+            修改后立即生效，无需重启；填 <b>0</b> 关闭自定义端口（桌面入口端口不受影响）。
+          </div>
+        </div>
+      </div>
+      <div style="margin-top:6px">
+        <div style="font-weight:600;margin-bottom:8px;color:#2b3a55;font-size:14px;">关键词分类规则</div>
+        <div v-for="(r,i) in cfg.keyword_rules" :key="i" style="display:flex;gap:8px;margin-bottom:8px;align-items:center;width:100%;">
+          <input v-model="r.name" placeholder="分类名（如 合同）" style="width:140px;flex-shrink:0;box-sizing:border-box;border:1px solid #d0d7e5;border-radius:6px;padding:7px 10px;font-size:13px;height:32px;outline:none;" />
+          <input v-model="r._kw" placeholder="关键词，逗号分隔（如 合同,协议）" style="flex:1;min-width:0;box-sizing:border-box;border:1px solid #d0d7e5;border-radius:6px;padding:7px 10px;font-size:13px;height:32px;outline:none;" />
+          <button type="button" @click="cfg.keyword_rules.splice(i,1)" style="flex-shrink:0;box-sizing:border-box;border:1px solid #f56c6c;background:#fff;color:#f56c6c;border-radius:6px;padding:0 12px;height:32px;font-size:13px;cursor:pointer;">删</button>
+        </div>
+        <el-button @click="cfg.keyword_rules.push({name:'',keywords:[], _kw:''})" size="small" type="primary" plain>+ 新增规则</el-button>
+      </div>
+      <el-form-item label="排除隐藏文件"><el-switch v-model="cfg.exclude_hidden" /></el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="cfgVisible=false">取消</el-button>
+      <el-button type="primary" @click="saveConfig">保存并重新扫描</el-button>
+    </template>
+  </el-dialog>
+
+  <!-- 文件夹浏览器：像资源管理器一样选择目录 -->
+  <el-dialog v-model="pickerVisible" title="选择文件夹" width="560px" destroy-on-close>
+    <div style="margin-bottom:10px;display:flex;gap:8px;align-items:center;">
+      <button type="button" @click="dirRoot" style="flex-shrink:0;border:1px solid #d0d7e5;background:#fff;color:#2b3a55;border-radius:6px;padding:0 12px;height:34px;font-size:13px;cursor:pointer;">🗀 磁盘</button>
+      <button type="button" @click="dirUp" :disabled="!dirParent" style="flex-shrink:0;border:1px solid #d0d7e5;background:#fff;color:#2b3a55;border-radius:6px;padding:0 12px;height:34px;font-size:13px;cursor:pointer;">⬆ 上级</button>
+      <input :value="dirPath" readonly style="flex:1;min-width:0;padding:7px 10px;border:1px solid #d0d7e5;border-radius:6px;font-size:13px;background:#f5f7fa;color:#2b3a55;height:34px;box-sizing:border-box;" />
+    </div>
+    <div style="max-height:300px;overflow:auto;border:1px solid #e4e7ed;border-radius:8px;">
+      <div v-for="d in dirDirs" :key="d" @click="dirEnter(d)" :title="d" style="padding:10px 12px;cursor:pointer;border-bottom:1px solid #f0f2f5;font-size:13px;color:#2b3a55;display:flex;align-items:center;gap:8px;white-space:nowrap;overflow:hidden;">
+        <span style="flex-shrink:0;">📁</span><span style="overflow:hidden;text-overflow:ellipsis;">{{ d }}</span>
+      </div>
+      <div v-if="dirDirs.length===0" style="padding:24px;text-align:center;color:#909399;font-size:13px;">此目录下没有子文件夹，可直接点「选择当前文件夹」</div>
+    </div>
+    <div style="margin-top:14px;text-align:right;">
+      <el-button @click="pickerVisible=false">取消</el-button>
+      <el-button type="primary" @click="dirPick">选择当前文件夹</el-button>
+    </div>
+  </el-dialog>
+
+  <!-- 修改密码 -->
+  <el-dialog v-model="pwdVisible" title="🔑 修改密码" width="420px" destroy-on-close>
+    <el-form label-width="92px">
+      <el-form-item label="原密码"><el-input v-model="pwdForm.old" type="password" show-password /></el-form-item>
+      <el-form-item label="新密码"><el-input v-model="pwdForm.new1" type="password" show-password placeholder="至少 6 位" /></el-form-item>
+      <el-form-item label="确认新密码"><el-input v-model="pwdForm.new2" type="password" show-password /></el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="pwdVisible=false">取消</el-button>
+      <el-button type="primary" @click="savePwd">保存</el-button>
+    </template>
+  </el-dialog>
+
+  <!-- 修改账号 -->
+  <el-dialog v-model="renameVisible" title="🔀 修改账号" width="430px" destroy-on-close>
+    <el-alert type="warning" :closable="false" style="margin-bottom:12px;">
+      修改后当前会话继续有效，后续登录必须用<strong>新账号</strong>。请牢记！
+    </el-alert>
+    <el-form label-width="100px">
+      <el-form-item label="当前账号"><el-input :model-value="username" disabled /></el-form-item>
+      <el-form-item label="新账号"><el-input v-model="renameForm.new" placeholder="2–32 字符，唯一" /></el-form-item>
+      <el-form-item label="当前密码"><el-input v-model="renameForm.pw" type="password" show-password placeholder="用于验证身份" /></el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="renameVisible=false">取消</el-button>
+      <el-button type="primary" @click="saveRename">保存</el-button>
+    </template>
+  </el-dialog>
+
+  <!-- 后台管理（仅管理员） -->
+  <el-dialog v-model="adminVisible" title="👥 后台管理" width="780px">
+    <div class="admin-sec">
+      <h3>👤 用户管理</h3>
+      <div class="admin-add">
+        <input v-model="newUser.name" placeholder="新用户名">
+        <input v-model="newUser.pw" placeholder="密码（默认123456）">
+        <select v-model="newUser.role">
+          <option value="user">一般用户</option>
+          <option value="admin">管理员</option>
+        </select>
+        <button @click="addUser">新增用户</button>
+      </div>
+      <div class="admin-list">
+        <div class="admin-row" v-for="u in users" :key="u.username">
+          <span class="u-name">{{ u.username }}</span>
+          <span class="u-role" :class="u.role">{{ u.role==='admin' ? '管理员' : '用户' }}</span>
+          <span class="u-dirs" :title="(u.allowed_roots||[]).join('; ')">{{ u.role==='admin' ? '全部目录' : ((u.allowed_roots||[]).length ? (u.allowed_roots||[]).join('；') : '无（待授权）') }}</span>
+          <button @click="editUser(u)">编辑</button>
+          <button class="del" @click="deleteUser(u.username)" :disabled="u.username==='admin'">删除</button>
+        </div>
+      </div>
+    </div>
+    <div class="admin-sec" v-if="editing">
+      <h3>✏️ 编辑：{{ editing.username }}</h3>
+      <div class="admin-line">角色：<select v-model="editing.role"><option value="user">一般用户</option><option value="admin">管理员</option></select></div>
+      <div class="admin-line">重置密码：<input v-model="editPw" placeholder="留空则不修改"></div>
+      <div class="admin-line"><b>该用户可访问的目录</b>（勾选授权；不勾选则该用户看不到任何目录）
+        <span style="margin-left:14px;">
+          <button class="save" style="padding:3px 12px;font-size:12px;" @click="selectAllDirs">☑ 全选</button>
+          <button class="del" style="padding:3px 12px;font-size:12px;" @click="clearAllDirs">清空</button>
+        </span>
+      </div>
+      <div class="admin-dirs">
+        <label v-for="d in scanDirs" :key="d">
+          <input type="checkbox" :value="d" v-model="editing.allowed_roots"> {{ d }}
+        </label>
+      </div>
+      <div class="admin-line" style="text-align:right;">
+        <button class="save" @click="saveEdit">保存修改</button>
+        <button @click="editing=null">取消</button>
+      </div>
+    </div>
+  </el-dialog>
+  </template>
+</div>
+
+
+<script src="vendor/vue.global.prod.js?v=3.5.44"></script>
+<script src="vendor/element-plus.min.js?v=2.8.8"></script>
+<script src="vendor/axios.min.js?v=1.20.0"></script>
+<script>
+const { createApp, reactive, ref, onMounted, nextTick } = Vue;
+const app = createApp({
+  setup() {
+    axios.interceptors.request.use(cfg => {
+      const t = localStorage.getItem('qdd_token');
+      if (t) { cfg.headers = cfg.headers || {}; cfg.headers['X-QDD-Token'] = t; }
+      return cfg;
+    });
+    axios.interceptors.response.use(r => r, err => {
+      if (err.response && err.response.status === 401) {
+        localStorage.removeItem('qdd_token');
+        localStorage.removeItem('qdd_username');
+        localStorage.removeItem('qdd_role');
+        token.value = '';
+        ElementPlus.ElMessage.error('未登录或会话已过期，请重新登录');
+      }
+      return Promise.reject(err);
+    });
+
+    // ---------- auth state ----------
+    const token = ref(localStorage.getItem('qdd_token') || '');
+    const username = ref(localStorage.getItem('qdd_username') || '');
+    const role = ref(localStorage.getItem('qdd_role') || '');
+    // 网页直连端口（目录配置里设置；「网页打开」按 http://主机:端口 直连）
+    const webPort = ref(0);
+    const webListening = ref(false);
+    const desktopPort = ref(9585);   // 桌面图标固定入口端口（安装时 manifest service_port）
+    const loginUser = ref('');
+    const loginPw = ref('');
+    const loginErr = ref('');
+    const myDirs = ref([]);
+    const curRoot = ref('');
+    const folderStack = ref([]);
+    // admin management
+    const adminVisible = ref(false);
+    const users = ref([]);
+    const scanDirs = ref([]);
+    const newUser = reactive({ name: '', pw: '', role: 'user' });
+    const editing = ref(null);
+    const editPw = ref('');
+    const items = ref([]);
+
+    // ---------- login / logout ----------
+    async function doLogin() {
+      loginErr.value = '';
+      try {
+        const { data } = await axios.post('api/login',
+          { username: loginUser.value.trim(), password: loginPw.value });
+        token.value = data.token;
+        username.value = data.username;
+        role.value = data.role;
+        localStorage.setItem('qdd_token', data.token);
+        localStorage.setItem('qdd_username', data.username);
+        localStorage.setItem('qdd_role', data.role);
+        loginPw.value = '';
+        await initUser();
+      } catch (e) {
+        loginErr.value = (e.response && e.response.data && e.response.data.detail) || '登录失败，请检查用户名和密码';
+      }
+    }
+    function logout() {
+      token.value = ''; username.value = ''; role.value = ''; curRoot.value = '';
+      myDirs.value = []; items.value = []; grouped.value = []; total.value = 0;
+      localStorage.removeItem('qdd_token');
+      localStorage.removeItem('qdd_username');
+      localStorage.removeItem('qdd_role');
+    }
+
+    // ---------- 修改密码（管理员也是一等公民：NAS 上默认 admin123 必须能改） ----------
+    // ---- 帮助 / 关于 ----
+    const helpVisible = ref(false);
+    const helpTab = ref('guide');
+    function openHelp(tab){ helpTab.value = tab || 'guide'; helpVisible.value = true; }
+
+    const pwdVisible = ref(false);    const pwdForm = reactive({ old: '', new1: '', new2: '' });
+    function openPwd(){ pwdForm.old=''; pwdForm.new1=''; pwdForm.new2=''; pwdVisible.value=true; }
+    async function savePwd(){
+      if (pwdForm.new1.length < 6) { ElementPlus.ElMessage.warning('新密码至少 6 位'); return; }
+      if (pwdForm.new1 !== pwdForm.new2) { ElementPlus.ElMessage.warning('两次输入的新密码不一致'); return; }
+      try {
+        await axios.post('api/change_password',
+          { old_password: pwdForm.old, new_password: pwdForm.new1 });
+        pwdVisible.value = false;
+        ElementPlus.ElMessage.success('密码已修改，下次登录请使用新密码');
+      } catch (e) {
+        ElementPlus.ElMessage.error((e.response && e.response.data && e.response.data.detail) || '修改失败');
+      }
+    }
+
+    // ---------- 修改账号（admin 改名锁死管理员是真实风险，必须给入口） ----------
+    const renameVisible = ref(false);
+    const renameForm = reactive({ new: '', pw: '' });
+    function openRename(){ renameForm.new=''; renameForm.pw=''; renameVisible.value=true; }
+    async function saveRename(){
+      const n = (renameForm.new || '').trim();
+      if (n.length < 2 || n.length > 32) { ElementPlus.ElMessage.warning('账号 2–32 字符'); return; }
+      if (n === username) { ElementPlus.ElMessage.warning('新账号和当前一样'); return; }
+      try {
+        const r = await axios.post('api/rename_username', { old_password: renameForm.pw, new_username: n });
+        const newName = r.data.username;
+        // 前端本地 username 替换，保证 UI 立刻反映（按钮名、我的账号等）
+        username.value = newName;
+        localStorage.setItem('qdd_username', newName);
+        // 后端 session token 已同步映射（见 main.py rename_username），继续用原 token 即可
+        renameVisible.value = false;
+        ElementPlus.ElMessage.success('账号已改为 ' + newName);
+      } catch (e) {
+        ElementPlus.ElMessage.error((e.response && e.response.data && e.response.data.detail) || '修改失败');
+      }
+    }
+    async function initUser() {
+      // 首屏只发一个聚合请求：飞牛统一网关对并发转发不可靠，
+      // 并发发出的多个接口会一起悬住（桌面点开一直转圈）。
+      try {
+        const { data } = await axios.get('api/bootstrap');
+        const dirs = data.dirs || [];
+        myDirs.value = [{ value: '__all__', label: '📁 全部目录（所有授权目录）' }]
+                       .concat(dirs.map(d => ({ value: d, label: d })));
+        curRoot.value = ('root' in data) ? data.root
+                                         : ((role.value === 'user') ? (dirs[0] || '__all__') : '');
+        curScanRoot.value = dirs.join('、');
+        webPort.value = Number(data.web_port) || 0;
+        webListening.value = !!data.web_listening;
+        desktopPort.value = Number(data.desktop_port) || 9585;
+        buildFilterActive();
+        applyFilesPayload(data.files || {});
+        applyStatsPayload(data.stats || {});
+        nextTick(() => addResizers());
+      } catch (e) {
+        ElementPlus.ElMessage.error('加载数据失败，请刷新重试');
+      }
+    }
+
+    // ---------- admin: user management ----------
+    async function openAdmin() {
+      adminVisible.value = true;
+      editing.value = null; editPw.value = '';
+      await loadAdmin();
+    }
+    async function loadAdmin() {
+      try {
+        // 串行请求：网关对并发转发不可靠，这里不用 Promise.all
+        const u = await axios.get('api/users');
+        const d = await axios.get('api/my_dirs');
+        users.value = u.data;
+        scanDirs.value = (d.data.dirs || []).slice();
+      } catch (e) {}
+    }
+    async function addUser() {
+      if (!newUser.name.trim()) { ElementPlus.ElMessage.warning('请输入用户名'); return; }
+      try {
+        await axios.post('api/users', { username: newUser.name.trim(), password: newUser.pw, role: newUser.role });
+        ElementPlus.ElMessage.success('用户已创建');
+        newUser.name = ''; newUser.pw = '';
+        await loadAdmin();
+      } catch (e) {
+        ElementPlus.ElMessage.error((e.response && e.response.data && e.response.data.detail) || '创建失败');
+      }
+    }
+    async function deleteUser(name) {
+      try {
+        await axios.post('api/users/delete', { username: name });
+        ElementPlus.ElMessage.success('已删除');
+        await loadAdmin();
+      } catch (e) {
+        ElementPlus.ElMessage.error((e.response && e.response.data && e.response.data.detail) || '删除失败');
+      }
+    }
+    function editUser(u) {
+      editing.value = JSON.parse(JSON.stringify(u));
+      editing.value.allowed_roots = (u.allowed_roots || []).slice();
+      editPw.value = '';
+    }
+    function selectAllDirs(){ if (editing.value) editing.value.allowed_roots = scanDirs.value.slice(); }
+    function clearAllDirs(){ if (editing.value) editing.value.allowed_roots = []; }
+    async function saveEdit() {
+      if (!editing.value) return;
+      try {
+        await axios.post('api/users/update', {
+          username: editing.value.username,
+          role: editing.value.role,
+          password: editPw.value,
+          allowed_roots: editing.value.allowed_roots || [],
+        });
+        ElementPlus.ElMessage.success('已保存');
+        editing.value = null; editPw.value = '';
+        await loadAdmin();
+      } catch (e) {
+        ElementPlus.ElMessage.error((e.response && e.response.data && e.response.data.detail) || '保存失败');
+      }
+    }
+    const grouped = ref([]);
+    const total = ref(0);
+    const scannedAt = ref(0);
+    const categories = ref([]);
+    const kwCategories = ref([]);
+    const dateRange = ref(null);
+    const cfgVisible = ref(false);
+    const cfg = reactive({ scan_roots:[''], upload_dir:'', api_token:'',
+                           keyword_rules:[], scan_depth:0, exclude_hidden:true,
+                           scan_upload:true, scan_interval_hours:3, web_port:9585 });
+    const curScanRoot = ref('');
+    const dirInvalid = ref(false);
+    const filter = reactive({ q:'', category:'', kw_category:'', page:1, page_size:50 });
+
+    // ---- 文件夹浏览器（选择扫描/上传目录）----
+    const pickerVisible = ref(false);
+    const dirPath = ref('');
+    const dirDirs = ref([]);
+    const dirParent = ref('');
+    const pickerTarget = ref('');
+    async function dirLoad(path){
+      try{
+        const r = await axios.get('api/browse', { params:{ path: path || '' } });
+        dirPath.value = r.data.path || '';
+        dirDirs.value = r.data.dirs || [];
+        dirParent.value = r.data.parent || '';
+      }catch(e){
+        ElementPlus.ElMessage.error((e.response&&e.response.data&&e.response.data.detail)||'无法浏览该目录');
+      }
+    }
+    const pickerIndex = ref(-1);
+    function openDirPicker(target, idx){
+      pickerTarget.value = target;
+      pickerIndex.value = (idx===undefined)?-1:idx;
+      const cur = pickerIndex.value>=0 ? (cfg.scan_roots[pickerIndex.value]||'').trim() : (cfg[target]||'').trim();
+      dirLoad(cur || '');
+      pickerVisible.value = true;
+    }
+    function dirRoot(){ dirLoad(''); }
+    function dirUp(){ if(dirParent.value) dirLoad(dirParent.value); }
+    function dirEnter(d){ dirLoad(d); }
+    function dirPick(){
+      let p = dirPath.value;
+      if (/^[A-Za-z]:\//.test(p)) p = p.replace(/\//g,'\\').replace(/\\+$/,'');
+      else p = p.replace(/\/+$/,'');
+      if(pickerIndex.value>=0) cfg.scan_roots[pickerIndex.value] = p;
+      else cfg[pickerTarget.value] = p;
+      pickerVisible.value = false;
+    }
+    const statsTotal = ref(0);
+    const statsByCat = ref({});
+    const selectedPaths = ref([]);
+
+    const previewVisible = ref(false);
+    const previewUrl = ref('');
+    const previewName = ref('');
+    const previewRow = ref(null);
+    const previewText = ref('');
+    const previewType = ref('');
+    const officeHost = ref(null);
+
+    const CAT_COLORS = { '文档':'#1d5cce','图片':'#1f9d50','视频':'#d03a3a','音频':'#cf7d17',
+      '压缩包':'#5b6b84','代码':'#0e88a0','安装包':'#e07a00','其他':'#6b7280' };
+    const IMG_EXTS = ['.png','.jpg','.jpeg','.gif','.webp','.bmp','.ico','.tiff','.heic','.svg'];
+    const PDF_EXTS = ['.pdf'];
+    const TEXT_EXTS = ['.txt','.md','.json','.xml','.yml','.yaml','.csv','.html','.htm','.css','.js','.ts','.jsx','.vue','.py','.java','.go','.c','.cpp','.h','.cs','.php','.rb','.rs','.sh','.bat','.ps1','.sql','.log','.ini','.conf'];
+    const AUDIO_EXTS = ['.mp3','.wav','.flac','.aac','.ogg','.m4a'];
+    const VIDEO_EXTS = ['.mp4','.webm','.m4v','.ogv','.mov'];
+    const DOCX_EXTS = ['.docx'];
+    const XLSX_EXTS = ['.xlsx','.xls'];
+    const PPTX_EXTS = ['.pptx'];
+
+    const filterActive = ref(false);
+    const sortField = ref('');
+    const sortDir = ref('asc');
+    const matchedDirs = ref([]);
+    const subdirs = ref([]);
+
+    function catColor(c){ return CAT_COLORS[c] || '#6b7280'; }
+    function tagClass(c){ const m={'文档':'tag-doc','图片':'tag-img','视频':'tag-vid','音频':'tag-aus','压缩包':'tag-zip','代码':'tag-code','安装包':'tag-inst','其他':'tag-other'}; return m[c]||'tag-other'; }
+    function scannedAtStr(){ return scannedAt.value ? new Date(scannedAt.value*1000).toLocaleString('zh-CN') : ''; }
+
+    function applyStatsPayload(d){
+      statsTotal.value = d.total || 0;
+      statsByCat.value = d.by_category || {};
+    }
+
+    async function loadStats(){
+      try {
+        const params = {};
+        if (role.value === 'user' && curRoot.value && curRoot.value !== '__all__') params.root = curRoot.value;
+        const { data } = await axios.get('api/stats', { params });
+        applyStatsPayload(data);
+      } catch(e){}
+    }
+
+    function buildFilterActive(){
+      filterActive.value = !!(filter.q || filter.category || filter.kw_category ||
+                              (dateRange.value && dateRange.value.length===2));
+    }
+
+    function applyFilesPayload(data){
+      total.value = data.total || 0;
+      scannedAt.value = data.scanned_at || 0;
+      matchedDirs.value = data.dirs || [];
+      subdirs.value = data.subdirs || [];
+      categories.value = data.categories || [];
+      kwCategories.value = data.kw_categories || [];
+      // grouped view: when filter active, group items by category
+      if (filterActive.value){
+        grouped.value = groupByCat(data.items || []);
+        items.value = [];
+      } else {
+        grouped.value = [];
+        items.value = data.items || [];
+        if (sortField.value) doSort();
+      }
+      dirInvalid.value = (!filterActive.value && total.value===0 && curScanRoot.value!=='');
+    }
+
+    async function reload(){
+      buildFilterActive();
+      const params = { q:filter.q, category:filter.category, kw_category:filter.kw_category,
+                       page:filter.page, page_size:filter.page_size };
+      if (role.value === 'user' && curRoot.value && curRoot.value !== '__all__') params.root = curRoot.value;
+      if (dateRange.value && dateRange.value.length===2){ params.date_from=dateRange.value[0]; params.date_to=dateRange.value[1]; }
+      const { data } = await axios.get('api/files', { params });
+      applyFilesPayload(data);
+      await loadStats();
+      nextTick(() => addResizers());
+    }
+
+    function groupByCat(list){
+      const m = {};
+      list.forEach(f => { const c = f.category || '其他'; (m[c] = m[c] || []).push(f); });
+      return Object.keys(m).sort().map(cat => ({ cat, items: m[cat] }));
+    }
+
+    function toggleSort(field){
+      if (sortField.value === field){ sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc'; }
+      else { sortField.value = field; sortDir.value = 'asc'; }
+      doSort();
+    }
+    function doSort(){
+      const f = sortField.value;
+      if (!f){ return; }
+      const dir = sortDir.value === 'asc' ? 1 : -1;
+      items.value = [...items.value].sort((a, b) => {
+        const x = f === 'folder' ? folderOf(a) : a[f];
+        const y = f === 'folder' ? folderOf(b) : b[f];
+        if (typeof x === 'number' && typeof y === 'number') return (x - y) * dir;
+        return String(x == null ? '' : x).localeCompare(String(y == null ? '' : y), 'zh') * dir;
+      });
+    }
+    // click a stat card -> filter list to that category ('' = all)
+    function filterByStat(cat){
+      if (filter.category === cat){ filter.category = ''; }
+      else { filter.category = cat; }
+      filter.page = 1;
+      reload();
+    }
+    // folder = directory part of rel_path (without filename)
+    function folderOf(row){
+      const rp = row.rel_path || '';
+      const i = rp.lastIndexOf('/');
+      if (i <= 0) return '根目录';
+      return rp.slice(0, i);
+    }
+    function baseName(d){
+      const parts = String(d).split('/');
+      return parts[parts.length - 1] || d;
+    }
+    function stripExt(n){
+      const s = String(n);
+      const i = s.lastIndexOf('.');
+      return (i > 0) ? s.slice(0, i) : s;
+    }
+    // click a matched folder -> list files under that directory
+    function browseFolder(d){
+      folderStack.value.push({ folder: d, prevQuery: filter.q });
+      filter.q = d;
+      filter.page = 1;
+      reload();
+    }
+    function backFolder(){
+      if (!folderStack.value.length) return;
+      const last = folderStack.value.pop();
+      filter.q = (last && last.prevQuery) || '';
+      filter.page = 1;
+      reload();
+    }
+
+    // auto search: debounce on typing, apply when Enter or pause
+    let _debounce = null;
+    function onSearchInput(){
+      buildFilterActive();
+      clearTimeout(_debounce);
+      _debounce = setTimeout(() => { filter.page = 1; reload(); }, 400);
+    }
+    function applySearch(){ clearTimeout(_debounce); filter.page = 1; reload(); }
+
+    async function doScan(){
+      // 扫描改到后台线程：NAS 上扫大容量卷可能几分钟，同步等待会被网关判超时
+      let st = null;
+      try {
+        const r = await axios.post('api/scan');
+        if (r.data && r.data.started === false) ElementPlus.ElMessage.info('扫描已在进行中…');
+        else ElementPlus.ElMessage.info('正在后台扫描，请稍候…');
+      } catch (e) {
+        ElementPlus.ElMessage.error('无法启动扫描');
+        return;
+      }
+      // 轮询进度（每次只发一个请求，避免网关并发转发悬住）
+      for (let i = 0; i < 1200; i++) {
+        await new Promise(r => setTimeout(r, 1500));
+        try { st = (await axios.get('api/scan_status')).data; } catch (e) { continue; }
+        if (!st.running) break;
+      }
+      filter.page = 1;
+      await reload();
+      if (st && st.error) ElementPlus.ElMessage.error('扫描失败：' + st.error);
+      else if (st) ElementPlus.ElMessage.success(`扫描完成，共 ${st.files} 个文件`);
+    }
+
+    function resetFilter(){
+      filter.q=''; filter.category=''; filter.kw_category='';
+      dateRange.value=null; filter.page=1; reload();
+    }
+
+    async function openConfig(){
+      const { data } = await axios.get('api/config');
+      cfg.scan_roots=(data.scan_roots && data.scan_roots.length)
+                      ? data.scan_roots.slice()
+                      : (data.scan_root ? [data.scan_root] : ['']);
+      cfg.upload_dir=data.upload_dir||''; cfg.api_token=data.api_token||'';
+      cfg.scan_depth=data.scan_depth||0;
+      cfg.keyword_rules=(data.keyword_rules||[]).map(r=>({...r,_kw:(r.keywords||[]).join(',')}));
+      cfg.exclude_hidden=data.exclude_hidden!==false;
+      cfg.scan_upload=data.scan_upload!==false;
+      cfg.scan_interval_hours=(data.scan_interval_hours!=null)?data.scan_interval_hours:3;
+      cfg.web_port=(data.web_port!=null)?Number(data.web_port):9585;
+      cfgVisible.value=true;
+    }
+
+    async function saveConfig(){
+      const rules = cfg.keyword_rules.map(r=>({name:r.name, keywords:(r._kw||'').split(/[,，]/).map(s=>s.trim()).filter(Boolean)}));
+      try {
+        const r = await axios.post('api/config', { scan_roots:cfg.scan_roots.filter(s=>s&&s.trim()),
+          upload_dir:cfg.upload_dir, api_token:cfg.api_token, scan_depth:cfg.scan_depth,
+          keyword_rules:rules, exclude_hidden:cfg.exclude_hidden,
+          scan_upload:cfg.scan_upload, scan_interval_hours:cfg.scan_interval_hours,
+          web_port:Number(cfg.web_port)||0 });
+        // 端口已热切换成功，本地同步（「网页打开」按钮立即用新端口）
+        const p = (r.data && Number(r.data.web_port)) || 0;
+        webPort.value = p;
+        webListening.value = true;   // 桌面入口端口常驻，至少有一个监听
+        if (p > 0) ElementPlus.ElMessage.success('已保存，网页直连端口 ' + p + ' 已生效');
+        else ElementPlus.ElMessage.success('已保存，自定义端口已关闭（桌面入口端口 ' + desktopPort.value + ' 保持可用）');
+        // 注意：不再弹窗引导「跳转到 hostname:端口」——
+        //   - 飞牛中继子域名访问时不带端口，location.port 返回空→443，每次保存都误弹；
+        //   - 桌面 iframe / 中继模式不关心 web_port，它们走 manifest 常驻端口；
+        //   - URL 硬拼 http://+hostname+:端口 在 HTTPS / 中继场景下永远是错的。
+        // 用户点「🌐 网页打开」时用 location.href 自动正确，无需提前引导。
+      } catch (e) {
+        ElementPlus.ElMessage.error((e.response && e.response.data && e.response.data.detail) || '保存失败');
+        return;
+      }
+      cfgVisible.value=false;
+      await doScan();
+    }
+
+    // ---- blob 下载工具：POST + token 头，绕开网关 URI 长度限制（414）----
+    async function downloadBlob(url, body, fallbackName){
+      try {
+        const r = await axios.post(url, body, { responseType: 'blob' });
+        saveBlob(r, fallbackName);
+      } catch(e){
+        let msg = '下载失败';
+        try {
+          if (e.response && e.response.data instanceof Blob){
+            msg = JSON.parse(await e.response.data.text()).detail || msg;
+          } else if (e.response && e.response.data && e.response.data.detail){
+            msg = e.response.data.detail;
+          }
+        } catch(_){}
+        ElementPlus.ElMessage.error(msg);
+      }
+    }
+    function saveBlob(r, fallbackName){
+      const cd = r.headers['content-disposition'] || '';
+      let name = fallbackName;
+      const m1 = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+      if (m1){ try { name = decodeURIComponent(m1[1]); } catch(_){} }
+      else { const m2 = /filename="?([^";]+)"?/i.exec(cd); if (m2) name = m2[1]; }
+      const url = URL.createObjectURL(r.data);
+      const a = document.createElement('a');
+      a.href = url; a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }
+
+    function download(row){ downloadBlob('api/download', { path: row.path }, row.name || 'file'); }
+
+    async function fetchBlob(path){ const r = await axios.get('api/download',{params:{path},responseType:'blob'}); return r.data; }
+    async function fetchText(path){
+      const r = await axios.get('api/download',{params:{path},responseType:'arraybuffer'});
+      return new TextDecoder('utf-8').decode(r.data);
+    }
+    function loadScript(src){
+      return new Promise((resolve, reject) => {
+        if (window.__loadedScripts && window.__loadedScripts[src]) { resolve(); return; }
+        const s = document.createElement('script'); s.src = src;
+        s.onload = () => { window.__loadedScripts = window.__loadedScripts || {}; window.__loadedScripts[src]=1; resolve(); };
+        s.onerror = () => reject(new Error('load '+src+' failed'));
+        document.head.appendChild(s);
+      });
+    }
+
+    async function preview(row){
+      const ext = row.ext;
+      previewName.value = row.name;
+      previewRow.value = row;
+      previewUrl.value=''; previewText.value='';
+      previewType.value='loading';
+      previewVisible.value=true;
+      try {
+        if (IMG_EXTS.includes(ext)){ previewType.value='img'; previewUrl.value = URL.createObjectURL(await fetchBlob(row.path)); }
+        else if (PDF_EXTS.includes(ext)){ previewType.value='office'; previewOfficePdf(row.path); }
+        else if (VIDEO_EXTS.includes(ext)){ previewType.value='video'; previewUrl.value = URL.createObjectURL(await fetchBlob(row.path)); }
+        else if (AUDIO_EXTS.includes(ext)){ previewType.value='audio'; previewUrl.value = URL.createObjectURL(await fetchBlob(row.path)); }
+        else if (TEXT_EXTS.includes(ext)){ previewType.value='text'; previewText.value = await fetchText(row.path); }
+        else if (DOCX_EXTS.includes(ext)){ previewType.value='office'; previewOfficeDocx(row.path); }
+        else if (XLSX_EXTS.includes(ext)){ previewType.value='office'; previewOfficeXlsx(row.path); }
+        else if (PPTX_EXTS.includes(ext)){ previewType.value='office'; previewOfficePptx(row.path); }
+        else { ElementPlus.ElMessage.info('该类型暂不支持在线预览，已在新窗口打开'); download(row); previewVisible.value=false; }
+      } catch(e){ ElementPlus.ElMessage.error('预览加载失败'); previewVisible.value=false; }
+    }
+
+    async function previewOfficePdf(path){
+      try {
+        await loadScript('vendor/pdf.min.js');
+        // 按文档基准解析成绝对地址：经网关访问时基准是 /app/qdd/，
+        // 直接给相对路径在部分浏览器里会被 pdf.js 按 location 解析而 404
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+          new URL('vendor/pdf.worker.min.js', document.baseURI).href;
+        const buf = await (await fetch('api/download?path='+encodeURIComponent(path), {headers:{'X-QDD-Token':(localStorage.getItem('qdd_token')||'')}})).arrayBuffer();
+        const pdf = await window.pdfjsLib.getDocument({data: buf}).promise;
+        const host = officeHost.value; host.innerHTML='';
+        host.style.maxWidth='100%';
+        for (let p=1; p<=pdf.numPages; p++){
+          const page = await pdf.getPage(p);
+          const viewport = page.getViewport({scale: 1.4});
+          const canvas = document.createElement('canvas');
+          canvas.width = viewport.width; canvas.height = viewport.height;
+          canvas.style.cssText='max-width:100%;height:auto;display:block;margin:0 auto 12px;box-shadow:0 1px 6px rgba(0,0,0,.12);';
+          host.appendChild(canvas);
+          await page.render({canvasContext: canvas.getContext('2d'), viewport}).promise;
+        }
+      } catch(e){ ElementPlus.ElMessage.warning('PDF 预览失败，已改用下载打开'); download({path}); previewVisible.value=false; }
+    }
+
+    async function previewOfficeDocx(path){
+      try {
+        await loadScript('vendor/docx.bundle.js');
+        const blob = await fetchBlob(path);
+        const host = officeHost.value;
+        host.innerHTML = '';
+        // docx-preview global: docx (renderAsync)
+        await window.docx.renderAsync(blob, host);
+      } catch(e){ ElementPlus.ElMessage.warning('Word 预览失败，已改用下载打开'); download({path}); previewVisible.value=false; }
+    }
+
+    async function previewOfficeXlsx(path){
+      try {
+        await loadScript('vendor/xlsx.bundle.js');
+        const buf = await (await fetch('api/download?path='+encodeURIComponent(path), {headers:{'X-QDD-Token':(localStorage.getItem('qdd_token')||'')}})).arrayBuffer();
+        const wb = window.XLSX.read(buf, {type:'array'});
+        const host = officeHost.value; host.innerHTML='';
+        wb.SheetNames.slice(0,10).forEach(name => {
+          const html = window.XLSX.utils.sheet_to_html(wb.Sheets[name], {editable:false});
+          host.insertAdjacentHTML('beforeend', `<div class="sheet-block"><h4>${name}</h4><div class="xlsx-scroll">${html}</div></div>`);
+        });
+      } catch(e){ ElementPlus.ElMessage.warning('Excel 预览失败，已改用下载打开'); download({path}); previewVisible.value=false; }
+    }
+
+    async function previewOfficePptx(path){
+      try {
+        await loadScript('vendor/pptx-preview.bundle.js');
+        const host = officeHost.value; host.innerHTML = '';
+        const buf = await (await fetch('api/download?path='+encodeURIComponent(path), {headers:{'X-QDD-Token':(localStorage.getItem('qdd_token')||'')}})).arrayBuffer();
+        const viewer = window.pptxPreview.init(host, { width: 900, height: 506 });
+        viewer.preview(buf);
+      } catch(e){ ElementPlus.ElMessage.warning('PPT 预览失败，已改用下载打开'); download({path}); previewVisible.value=false; }
+    }
+
+    // ---- 上传队列：逐个文件上传并显示真实进度（大文件可取消，避免误操作）----
+    const upState = reactive({ active:false, name:'', index:0, count:0,
+                               loaded:0, size:0, percent:0 });
+    const upQueue = [];
+    let upRunning = false;
+    let upCancelSrc = null;
+    let upCanceled = false;
+
+    function fmtSize(n){
+      if (!n || n < 0) return '0 B';
+      const u = ['B','KB','MB','GB','TB'];
+      let i = 0, v = n;
+      while (v >= 1024 && i < u.length - 1){ v /= 1024; i++; }
+      return (i ? v.toFixed(1) : Math.round(v)) + ' ' + u[i];
+    }
+
+    function doUpload(option){
+      upQueue.push(option.file);
+      if (!upRunning) runUploadQueue();
+    }
+
+    async function runUploadQueue(){
+      upRunning = true;
+      upCanceled = false;
+      upState.active = true;
+      upState.index = 0;
+      let ok = 0, fail = 0;
+      while (upQueue.length && !upCanceled){
+        const f = upQueue.shift();
+        upState.index++;
+        upState.count = upState.index + upQueue.length;
+        upState.name = f.name;
+        upState.size = f.size;
+        upState.loaded = 0;
+        upState.percent = 0;
+        const fd = new FormData(); fd.append('files', f);
+        upCancelSrc = axios.CancelToken.source();
+        try {
+          await axios.post('api/upload', fd, {
+            cancelToken: upCancelSrc.token,
+            onUploadProgress: e => {
+              upState.loaded = e.loaded;
+              if (e.total) upState.size = e.total;
+              upState.percent = e.total ? Math.round(e.loaded * 100 / e.total) : 0;
+            }
+          });
+          ok++;
+        } catch(e){
+          if (axios.isCancel(e)) { upCanceled = true; break; }
+          fail++;
+        }
+      }
+      upState.active = false;
+      upState.percent = 0;
+      upRunning = false;
+      upQueue.length = 0;
+      if (upCanceled) ElementPlus.ElMessage.info('已取消上传');
+      else if (ok) ElementPlus.ElMessage.success(`已上传 ${ok} 个文件`);
+      if (fail) ElementPlus.ElMessage.error(`${fail} 个文件上传失败`);
+      if (ok) await doScan();
+    }
+
+    function cancelUpload(){
+      upCanceled = true;
+      if (upCancelSrc) upCancelSrc.cancel('user-canceled');
+    }
+
+    function doExport(){
+      // 有勾选时只导出勾选的资料；未勾选时导出当前筛选/当前目录的结果
+      const body = { q:filter.q, category:filter.category, kw_category:filter.kw_category,
+                     paths: selectedPaths.value.slice() };
+      if (role.value === 'user' && curRoot.value && curRoot.value !== '__all__') body.root = curRoot.value;
+      if (dateRange.value && dateRange.value.length===2){ body.date_from=dateRange.value[0]; body.date_to=dateRange.value[1]; }
+      downloadBlob('api/export', body, 'QDD_export.xlsx');
+    }
+
+    // multi-select across grouped / normal tables (custom checkbox, avoids el-table selection render bug)
+    function isSelected(p){ return selectedPaths.value.includes(p); }
+    function toggleSelect(row, checked){
+      const s = new Set(selectedPaths.value);
+      if (checked) s.add(row.path); else s.delete(row.path);
+      selectedPaths.value = [...s];
+    }
+    // select all / none for the current page rows
+    function allSelected(){
+      return items.value.length > 0 && items.value.every(f => isSelected(f.path));
+    }
+    function toggleAll(checked){
+      const s = new Set(selectedPaths.value);
+      items.value.forEach(f => { if (checked) s.add(f.path); else s.delete(f.path); });
+      selectedPaths.value = [...s];
+    }
+    function allSelectedIn(list){
+      return list.length > 0 && list.every(f => isSelected(f.path));
+    }
+    function toggleAllIn(list, checked){
+      const s = new Set(selectedPaths.value);
+      list.forEach(f => { if (checked) s.add(f.path); else s.delete(f.path); });
+      selectedPaths.value = [...s];
+    }
+
+    // ---- 批量下载：后台打包任务 + 进度轮询（大量文件不再干等/超时）----
+    const zipState = reactive({ active:false, total:0, done:0, percent:0, jobId:'', canceled:false });
+
+    async function batchDownload(){
+      if (zipState.active){ ElementPlus.ElMessage.warning('已有打包任务在进行中'); return; }
+      if (!selectedPaths.value.length){ ElementPlus.ElMessage.warning('请先勾选要下载的文件'); return; }
+      zipState.active = true; zipState.canceled = false;
+      zipState.total = selectedPaths.value.length;
+      zipState.done = 0; zipState.percent = 0; zipState.jobId = '';
+      try {
+        const { data } = await axios.post('api/zipjob', { paths: selectedPaths.value });
+        zipState.jobId = data.job_id;
+        zipState.total = data.total || zipState.total;
+        let status = 'packing';
+        while (status === 'packing'){
+          await new Promise(r => setTimeout(r, 700));
+          if (zipState.canceled) return;
+          const st = await axios.get('api/zipjob/' + zipState.jobId);
+          zipState.done = st.data.done || 0;
+          zipState.percent = st.data.percent || 0;
+          status = st.data.status || 'packing';
+          if (status === 'error') throw new Error(st.data.error || '打包失败');
+        }
+        if (zipState.canceled || status !== 'done') return;
+        const r = await axios.get('api/zipjob/' + zipState.jobId + '/download', { responseType:'blob' });
+        saveBlob(r, 'QDD_selected.zip');
+        ElementPlus.ElMessage.success(`已打包 ${zipState.done} 个文件`);
+      } catch(e){
+        let msg = (e && e.message) || '打包失败';
+        try {
+          if (e.response && e.response.data instanceof Blob){
+            msg = JSON.parse(await e.response.data.text()).detail || msg;
+          } else if (e.response && e.response.data && e.response.data.detail){
+            msg = e.response.data.detail;
+          }
+        } catch(_){}
+        ElementPlus.ElMessage.error(msg);
+      } finally {
+        zipState.active = false;
+        zipState.jobId = '';
+      }
+    }
+
+    async function cancelZip(){
+      zipState.canceled = true;
+      if (zipState.jobId){
+        try { await axios.post('api/zipjob/' + zipState.jobId + '/cancel'); } catch(_){}
+      }
+      zipState.active = false;
+      ElementPlus.ElMessage.info('已取消打包');
+    }
+
+    function openInBrowser(){
+      // 直接用当前 URL 在新标签页打开（与 fnMonitor 同款）：
+      //   - 飞牛中继子域名：location.href 即 https://域名/...，不带端口，直接通
+      //   - 桌面内嵌 iframe：location.href 即统一网关地址（/app/qdd/...），在浏览器新标签打开即为同一入口
+      //   - 局域网直连 / 公网端口：location.href 已含正确的 host + 端口，原样跳
+      // 不硬拼 http:// + hostname + :端口 —— 中继可能是 HTTPS、子域名本身就不需要端口
+      try {
+        window.open(window.location.href, '_blank', 'noopener');
+      } catch (e) {
+        // 弹窗被浏览器拦截时退回顶层导航（用户点按钮触发一般不会拦截）
+        window.location.href = window.location.href;
+      }
+    }
+
+    async function promptToken(){
+      try {
+        const { value } = await ElementPlus.ElMessageBox.prompt('该服务已启用访问令牌，请输入令牌','需要授权',
+          {inputType:'password', confirmButtonText:'确定', cancelButtonText:'取消'});
+        if (value){ localStorage.setItem('qdd_token', value.trim()); ElementPlus.ElMessage.success('令牌已保存'); return true; }
+      } catch(e){}
+      return false;
+    }
+
+    // --- draggable column resize (event delegation, works across re-renders) ---
+    function addResizers(){
+      document.querySelectorAll('.qdd-grid thead th').forEach(th => {
+        if (!th.querySelector('.qdd-resizer')){
+          const r = document.createElement('span');
+          r.className = 'qdd-resizer';
+          th.appendChild(r);
+        }
+      });
+    }
+    function bindResize(){
+      document.addEventListener('mousedown', (e) => {
+        const res = e.target && e.target.closest ? e.target.closest('.qdd-resizer') : null;
+        if (!res) return;
+        e.preventDefault();
+        const th = res.closest('th');
+        const startX = e.clientX;
+        const startW = th.offsetWidth;
+        const move = (ev) => {
+          const w = Math.max(50, startW + ev.clientX - startX);
+          th.style.width = w + 'px';
+          th.style.minWidth = w + 'px';
+        };
+        const up = () => {
+          document.removeEventListener('mousemove', move);
+          document.removeEventListener('mouseup', up);
+        };
+        document.addEventListener('mousemove', move);
+        document.addEventListener('mouseup', up);
+      });
+    }
+
+    onMounted(async () => {
+      window.scrollTo(0,0);
+      bindResize();
+      // 首屏只发一个请求：有登录态时直接拉聚合数据（401 由拦截器统一清登录态）。
+      // 不再先问 /api/status —— 网关对每个往返都要转发一次，能省则省。
+      if (token.value) {
+        await initUser();
+      }
+    });
+
+    return { items, grouped, total, scannedAt, scannedAtStr, categories, kwCategories,
+             dateRange, cfgVisible, cfg, filter, statsTotal, statsByCat, catColor, tagClass,
+             curScanRoot, dirInvalid,
+             filterActive, previewVisible, previewUrl, previewName, previewText, previewType,
+             officeHost, reload, doScan, resetFilter, openConfig, saveConfig,
+             download, preview, doUpload, doExport, onSearchInput, applySearch,
+             selectedPaths, isSelected, toggleSelect, batchDownload,
+             upState, zipState, cancelUpload, cancelZip, fmtSize, openInBrowser,
+             allSelected, toggleAll, allSelectedIn, toggleAllIn,
+             sortField, sortDir, toggleSort, filterByStat, folderOf, baseName,
+             matchedDirs, subdirs, browseFolder, previewRow, stripExt, folderStack, backFolder,
+             pickerVisible, dirPath, dirDirs, dirParent,
+             openDirPicker, dirRoot, dirUp, dirEnter, dirPick,
+             token, username, role, loginUser, loginPw, loginErr, doLogin, logout,
+             myDirs, curRoot,
+             adminVisible, users, scanDirs, newUser, editing, editPw,
+             openAdmin, addUser, deleteUser, editUser, saveEdit, selectAllDirs, clearAllDirs,
+             pwdVisible, pwdForm, openPwd, savePwd,
+             renameVisible, renameForm, openRename, saveRename,
+             helpVisible, helpTab, openHelp };
+  }
+});
+app.use(ElementPlus);
+app.mount('#app');
+// Vue 接管界面后隐藏启动遮罩（[hidden]{display:none!important} 保证真的消失）
+(function () {
+  var boot = document.getElementById('boot');
+  if (boot) boot.hidden = true;
+})();
+</script>
+</body>
+</html>

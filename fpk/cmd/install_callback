@@ -1,0 +1,23 @@
+#!/bin/bash
+# ============================================================
+# QDD 安装后置处理
+# 1) 创建桌面 UI 软链接（fnOS 不会自动把 ui 解压到 /var/apps）
+# 2) 初始化数据目录
+# 3) 清理残留网关套接字与升级窗口标记
+# ============================================================
+APP_BASE="/var/apps/${TRIM_APPNAME:-qdd}"
+APP_DEST="${TRIM_APPDEST}"
+
+# 1. UI 软链接（缺了它桌面图标不会出现）
+if [ -d "${APP_DEST}/ui" ] && [ ! -e "${APP_BASE}/ui" ]; then
+    ln -s "${APP_DEST}/ui" "${APP_BASE}/ui" 2>/dev/null && echo "已创建 UI 软链接" || true
+fi
+
+# 2. 数据目录（配置 / 用户 / 扫描缓存都在这里，升级与重装不丢失）
+mkdir -p "${TRIM_PKGVAR}/data" 2>/dev/null || true
+
+# 3. 清理可能残留的网关套接字（旧进程强杀后遗留的文件会让新进程 bind 失败）
+rm -f "${APP_DEST}/${TRIM_APPNAME:-qdd}.sock" 2>/dev/null || true
+# 4. 清理可能遗留的升级窗口标记（全新安装不该受它影响）
+rm -f /tmp/qdd-upgrading 2>/dev/null || true
+exit 0

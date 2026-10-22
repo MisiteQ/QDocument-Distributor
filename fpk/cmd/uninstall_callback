@@ -1,0 +1,21 @@
+#!/bin/bash
+# ============================================================
+# QDD 卸载后处理
+# 用户数据（TRIM_PKGVAR 下的配置 / 用户 / 扫描缓存）由飞牛统一回收策略决定，
+# 卸载钩子不主动删除。升级窗口内更不能动 —— 部分版本的覆盖安装会先走卸载钩子。
+# ============================================================
+UPGRADE_FLAG="/tmp/qdd-upgrading"
+if [ -f "$UPGRADE_FLAG" ]; then
+    t="$(cat "$UPGRADE_FLAG" 2>/dev/null || echo 0)"
+    d=$(( $(date +%s) - t ))
+    if [ "$d" -ge 0 ] && [ "$d" -le 600 ]; then
+        echo "检测到升级窗口（${d}s），保留应用数据"
+        exit 0
+    fi
+fi
+echo "已保留应用数据（如需彻底清理请手动删除应用数据目录）"
+# 网关套接字随应用目录一起消失，这里再兜底清一次（应用目录可能被保留）
+if [ -n "${TRIM_APPDEST}" ]; then
+    rm -f "${TRIM_APPDEST}/${TRIM_APPNAME:-qdd}.sock" 2>/dev/null || true
+fi
+exit 0

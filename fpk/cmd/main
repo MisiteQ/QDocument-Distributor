@@ -1,0 +1,147 @@
+#!/bin/bash
+# ============================================================
+# QDD - Document Distributor 生命周期主脚本
+# 用法: main {start|stop|restart|status|log [N]}
+# 返回码: 0=成功/运行中  3=未运行  1=失败
+#
+# 双通道接入：
+# - 飞牛统一网关（桌面 / 域名 / 中继）→ 应用内 Unix 套接字（qdd.sock）；
+# - TCP 端口（默认 8000）保留给局域网直连与端口转发。
+#   两个入口共用同一套 FastAPI 路由，server.py 内部同时监听。
+# ============================================================
+APP_NAME="${TRIM_APPNAME:-qdd}"
+PID_FILE="${TRIM_PKGVAR}/server.pid"
+LOG_FILE="${TRIM_PKGVAR}/server.log"
+APP_DIR="${TRIM_APPDEST}"
+DATA_DIR="${TRIM_PKGVAR}/data"
+PORT="${TRIM_SERVICE_PORT:-9585}"
+PYTHON="python3"
+SOCK_FILE="${APP_DIR}/${APP_NAME}.sock"
+LOG_MAX_BYTES=5242880   # server.log 超过 5MB 时启动前轮转为 server.log.1
+
+if [ -z "${TRIM_PKGVAR}" ] || [ -z "${APP_DIR}" ]; then
+    echo "错误：TRIM_PKGVAR / TRIM_APPDEST 未设置" >&2
+    exit 1
+fi
+
+say() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
+
+# PID 文件残留且 PID 已被系统复用时，不能凭 PID 文件就 kill：
+# 必须确认该进程的命令行确实是本应用的 server.py
+pid_is_ours() {
+    local pid="$1"
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    kill -0 "$pid" 2>/dev/null || return 1
+    [ -r "/proc/$pid/cmdline" ] || return 0
+    local cmd
+    cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
+    case "$cmd" in
+        *server.py*"$TRIM_PKGVAR"*) return 0 ;;
+    esac
+    return 1
+}
+
+read_pid() {
+    [ -f "$PID_FILE" ] || return 1
+    tr -d '[:space:]' < "$PID_FILE"
+}
+
+is_running() {
+    local pid
+    pid=$(read_pid) || return 1
+    pid_is_ours "$pid"
+}
+
+start() {
+    if is_running; then
+        exit 0   # 已在运行：幂等返回，不重复记日志
+    fi
+    mkdir -p "${DATA_DIR}" 2>/dev/null || true
+    if [ ! -f "$APP_DIR/server.py" ]; then
+        echo "错误：未找到 server.py（$APP_DIR/server.py）" > "$TRIM_TEMP_LOGFILE"
+        exit 1
+    fi
+    if ! command -v "$PYTHON" >/dev/null 2>&1; then
+        echo "错误：系统中未找到 python3，无法启动 QDD" > "$TRIM_TEMP_LOGFILE"
+        exit 1
+    fi
+    cd "$APP_DIR" || { echo "错误：无法进入应用目录 $APP_DIR" > "$TRIM_TEMP_LOGFILE"; exit 1; }
+    # 限制 glibc malloc arena 数量：Python 线程池服务在多核 NAS 上
+    # RSS 常因 arena 碎片虚高到数百 MB，压到 2 后内存占用可下降数倍
+    export MALLOC_ARENA_MAX=2
+    # 版本号与应用中心保持一致（页面常显，故障截图可自证版本）
+    export QDD_VERSION="${TRIM_APPVER:-unknown}"
+    export QDD_APPNAME="$APP_NAME"
+    export QDD_DATA_DIR="$DATA_DIR"
+    if [ -f "$LOG_FILE" ] && [ "$(wc -c < "$LOG_FILE" 2>/dev/null || echo 0)" -gt "$LOG_MAX_BYTES" ]; then
+        mv -f "$LOG_FILE" "$LOG_FILE.1" 2>/dev/null || : > "$LOG_FILE"
+    fi
+    # 上一次进程被强杀时套接字文件会残留，先清掉再起（server 自身也会兜底清理）
+    rm -f "$SOCK_FILE" 2>/dev/null || true
+    nohup "$PYTHON" "$APP_DIR/server.py" --port "$PORT" \
+        --data-dir "$DATA_DIR" --socket "$SOCK_FILE" >> "$LOG_FILE" 2>&1 &
+    echo $! > "$PID_FILE"
+    sleep 2
+    if is_running; then
+        say "已启动 ${APP_NAME}${TRIM_APPVER:+ v$TRIM_APPVER}（端口 $PORT，pid $(read_pid)）"
+        exit 0
+    fi
+    echo "错误：$APP_NAME 启动失败，请查看日志 $LOG_FILE" > "$TRIM_TEMP_LOGFILE"
+    tail -n 30 "$LOG_FILE" >> "$TRIM_TEMP_LOGFILE" 2>/dev/null
+    say "启动失败，详见 $LOG_FILE"
+    rm -f "$PID_FILE" "$SOCK_FILE"
+    exit 1
+}
+
+stop() {
+    if [ -f "$PID_FILE" ]; then
+        local pid
+        pid=$(read_pid)
+        if pid_is_ours "$pid"; then
+            kill -TERM "$pid" 2>/dev/null
+            local i=0
+            while kill -0 "$pid" 2>/dev/null && [ $i -lt 20 ]; do
+                sleep 0.5
+                i=$((i + 1))
+            done
+            if pid_is_ours "$pid"; then
+                say "10 秒内未退出，强制结束"
+                kill -KILL "$pid" 2>/dev/null
+            fi
+            say "已停止 ${APP_NAME}（pid $pid）"
+        fi
+        rm -f "$PID_FILE"
+    fi
+    rm -f "$SOCK_FILE" 2>/dev/null || true
+    return 0
+}
+
+# 应用中心会周期性调用 status，结果只看退出码：这里不能有任何输出，
+# 否则每次轮询都会往应用日志追加一行
+status() {
+    if is_running; then
+        exit 0
+    fi
+    rm -f "$PID_FILE"
+    exit 3
+}
+
+log() {
+    if [ -f "$LOG_FILE" ]; then
+        local n="${2:-100}"
+        case "$n" in ''|*[!0-9]*) n=100 ;; esac
+        tail -n "$n" "$LOG_FILE"
+    else
+        echo "暂无日志"
+    fi
+    exit 0
+}
+
+case "$1" in
+    start)   start ;;
+    stop)    stop ;;
+    restart) say "重启 $APP_NAME"; stop; sleep 1; start ;;
+    status)  status ;;
+    log)     log "$@" ;;
+    *)       echo "用法: $0 {start|stop|restart|status|log}"; exit 1 ;;
+esac
