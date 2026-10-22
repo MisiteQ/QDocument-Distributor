@@ -15,12 +15,25 @@ backend/run.log
 # Build
 .build/
 dist/
+*.fpk
+fnpack.exe
 
-# Editors / OS
+# Bundled Python runtime (构建时拷进 fpk 的依赖，源码仓库不存)
+runtime/
+
+# Trae / WorkBuddy / IDE
+.workbuddy/
+.trae/
 .idea/
 .vscode/
+
+# OS / 本地快捷方式
 .DS_Store
 Thumbs.db
+*.url          # Chrome / 资源管理器快捷方式
+*.lnk          # Windows 快捷方式
+启动QDD.vbs   # 用户本地启动脚本（非项目必需）
+Document Distributor.url
 
 # Logs
 *.log
