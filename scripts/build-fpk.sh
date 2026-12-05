@@ -78,7 +78,7 @@ import glob, os, shutil, sys
 wd = sys.argv[1]
 for sub in ("app", "cmd", "config"):
     shutil.rmtree(os.path.join(wd, sub), ignore_errors=True)
-for name in ("manifest", "manifest.bak", "LICENSE", "qdd.sc"):
+for name in ("manifest", "manifest.bak", "LICENSE", "qdocumentdistributor.sc", "qdd.sc"):
     try:
         os.remove(os.path.join(wd, name))
     except OSError:
@@ -125,7 +125,7 @@ PY
 
   # 5. 行尾与权限：cmd 脚本带 CRLF 到 Linux 上必炸（shebang 里的 \r 会被当成命令）
   find "$workdir/cmd" -type f -exec sed -i 's/\r$//' {} +
-  sed -i 's/\r$//' "$workdir/manifest" "$workdir/qdd.sc" "$workdir/app/server.py" \
+  sed -i 's/\r$//' "$workdir/manifest" "$workdir/qdocumentdistributor.sc" "$workdir/app/server.py" \
       "$workdir/app/main.py" "$workdir/app/config.py" "$workdir/app/users.py" \
       "$workdir/app/scanner.py" "$workdir/app/exporter.py" \
       "$workdir/app/launcher.py" 2>/dev/null || true

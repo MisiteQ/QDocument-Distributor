@@ -37,3 +37,8 @@ Document Distributor.url
 
 # Logs
 *.log
+
+# Developer certificates (敏感，绝不提交)
+developer.key
+developer.csr
+developer.crt
