@@ -2,7 +2,7 @@
 # ============================================================
 # QDD 安装后置处理
 # 1) 创建桌面 UI 软链接（fnOS 不会自动把 ui 解压到 /var/apps）
-# 2) 初始化数据目录
+# 2) 初始化数据目录并把所有权交给包用户（run-as=package 后）
 # 3) 清理残留网关套接字与升级窗口标记
 # ============================================================
 APP_BASE="/var/apps/${TRIM_APPNAME:-qdd}"
@@ -16,8 +16,14 @@ fi
 # 2. 数据目录（配置 / 用户 / 扫描缓存都在这里，升级与重装不丢失）
 mkdir -p "${TRIM_PKGVAR}/data" 2>/dev/null || true
 
-# 3. 清理可能残留的网关套接字（旧进程强杀后遗留的文件会让新进程 bind 失败）
+# 3. 数据目录所有权交给包用户（run-as=package 后应用以专用用户运行，
+#    若目录被 root 创建，应用会因权限不足无法写配置 / 缓存）
+if [ -n "${TRIM_USERNAME}" ] && [ -n "${TRIM_GROUPNAME}" ]; then
+    chown -R "${TRIM_USERNAME}:${TRIM_GROUPNAME}" "${TRIM_PKGVAR}" 2>/dev/null || true
+fi
+
+# 4. 清理可能残留的网关套接字（旧进程强杀后遗留的文件会让新进程 bind 失败）
 rm -f "${APP_DEST}/${TRIM_APPNAME:-qdd}.sock" 2>/dev/null || true
-# 4. 清理可能遗留的升级窗口标记（全新安装不该受它影响）
+# 5. 清理可能遗留的升级窗口标记（全新安装不该受它影响）
 rm -f /tmp/qdd-upgrading 2>/dev/null || true
 exit 0

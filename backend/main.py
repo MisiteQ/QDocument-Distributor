@@ -599,6 +599,25 @@ def _is_under(real: str, base: str) -> bool:
         return False
 
 
+# 文件接口统一安全闸（飞牛审核要求）：真实路径必须落在 /vol* 存储卷内。
+# 防止旧配置误填 /、/etc 等系统路径后，download / zip / upload 被用来读 /etc/shadow。
+def _is_inside_vol(real: str) -> bool:
+    """规范化路径后必须位于某个 /vol* 存储卷下。Windows 直跑时不限制。"""
+    if os.name == "nt":
+        return True
+    if not real:
+        return False
+    import glob
+    r = os.path.realpath(real)
+    for v in glob.glob("/vol*"):
+        if not os.path.isdir(v):
+            continue
+        vr = os.path.realpath(v)
+        if r == vr or r.startswith(vr + "/"):
+            return True
+    return False
+
+
 def _allowed_bases(cfg: dict) -> list:
     """All directories a file may be served from: scan roots + (if enabled) upload dir."""
     bases = []
@@ -631,9 +650,12 @@ def download_post(body: DownloadBody, user: str = Depends(get_current_user)):
 def _download_impl(path: str, user: str):
     bases = get_user_allowed_roots(user)
     real = os.path.realpath(path)
-    # security: only allow files the user is permitted to access
+    # 安全: only allow files the user is permitted to access
     if not any(_is_under(real, b) for b in bases):
         raise HTTPException(status_code=403, detail="无权访问该路径")
+    # 安全闸（飞牛审核）：真实路径必须在 /vol* 存储卷内
+    if not _is_inside_vol(real):
+        raise HTTPException(status_code=403, detail="仅允许访问存储卷 /vol* 下的文件")
     if not os.path.isfile(real):
         raise HTTPException(status_code=404, detail="文件不存在")
     filename = os.path.basename(real)
@@ -668,6 +690,9 @@ def _zip_impl(paths: List[str], user: str):
         for p in paths:
             real = os.path.realpath(p)
             if not any(_is_under(real, b) for b in bases):
+                continue
+            # 安全闸：必须落在 /vol* 下
+            if not _is_inside_vol(real):
                 continue
             if not os.path.isfile(real):
                 continue
@@ -730,6 +755,8 @@ def _zip_job_worker(job_id: str, paths: list, bases: list) -> None:
                 try:
                     if not any(_is_under(real, b) for b in bases):
                         continue
+                    if not _is_inside_vol(real):
+                        continue
                     if not os.path.isfile(real):
                         continue
                     arc = os.path.basename(real)
@@ -775,7 +802,9 @@ def zipjob_create(body: ZipBody, user: str = Depends(get_current_user)):
     valid = []
     for p in body.paths:
         real = os.path.realpath(p)
-        if any(_is_under(real, b) for b in bases) and os.path.isfile(real):
+        if any(_is_under(real, b) for b in bases) \
+                and _is_inside_vol(real) \
+                and os.path.isfile(real):
             valid.append(real)
     if not valid:
         raise HTTPException(status_code=404, detail="没有可打包的文件")
@@ -911,6 +940,9 @@ async def upload(files: list[UploadFile] = File(...),
     upload_dir = cfg.get("upload_dir", "").strip()
     if not upload_dir or not os.path.isdir(upload_dir):
         raise HTTPException(status_code=400, detail="上传目录未配置或不存在")
+    # 安全闸（飞牛审核）：上传目录必须在 /vol* 存储卷内
+    if not _is_inside_vol(upload_dir):
+        raise HTTPException(status_code=403, detail="上传目录必须位于存储卷 /vol* 下")
     up_base = Path(upload_dir).resolve()
     saved = []
     for f in files:
@@ -933,45 +965,91 @@ async def upload(files: list[UploadFile] = File(...),
 def browse(path: str = Query(""), user: str = Depends(get_current_user)):
     """List subdirectories of a given path, for the config picker.
 
-    只允许管理员使用：普通用户的可见范围由后台授权目录决定，
-    不该具备浏览整机文件系统的能力。
+    安全约束（飞牛审核要求）：
+    - 只允许列出 /vol* 存储卷下的目录，禁止访问 /、/etc、/usr 等系统路径。
+    - 规范化路径后按真实路径校验，防止 ../ 与符号链接绕过。
+    - 空路径返回 /vol* 存储卷列表（不再回落到 /）。
     """
     _ensure_admin(user)
-    # 注意：空字符串与 "/"（从 /vol1 点“上一级”时的父目录）都视为根请求，
-    # 否则 previous 实现会因 os.path.isdir("") == False 误报 404。
-    if not path.rstrip("/"):
-        # return drive roots on Windows, or storage volumes on Linux (fnOS: /vol1...)
-        if os.name == "nt":
-            roots = [f"{c}:\\" for c in string.ascii_uppercase
-                     if os.path.exists(f"{c}:\\")]
-            return {"path": "", "dirs": roots, "parent": ""}
-        import glob
-        vols = sorted(p for p in glob.glob("/vol*") if os.path.isdir(p))
-        return {"path": "", "dirs": [v + "/" for v in (vols or ["/"])], "parent": ""}
 
-    clean = path.rstrip("/")
-    # Windows 盘符根（"C:"）需要还原成 "C:/"，否则 os.listdir("C:") 列的是该盘当前目录
-    if len(clean) == 2 and clean[1] == ":":
-        clean += "/"
+    if os.name == "nt":
+        # Windows 开发机：保留盘符根行为（审核不涉及）
+        roots = [f"{c}:\\" for c in string.ascii_uppercase
+                 if os.path.exists(f"{c}:\\")]
+        if not path.rstrip("/"):
+            return {"path": "", "dirs": roots, "parent": ""}
+        clean = path.rstrip("/")
+        if len(clean) == 2 and clean[1] == ":":
+            clean += "/"
+        if not os.path.isdir(clean):
+            raise HTTPException(status_code=404, detail="目录不存在")
+        dirs = []
+        try:
+            base = clean if clean.endswith(("/", "\\")) else clean + "/"
+            for name in sorted(os.listdir(clean)):
+                full = base + name
+                if os.path.isdir(full) and not name.startswith("."):
+                    dirs.append(full.replace("\\", "/") + "/")
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="无权限访问")
+        parent = os.path.dirname(clean)
+        if not parent:
+            parent = clean[0] + ":/"
+        return {"path": clean.replace("\\", "/") + "/",
+                "dirs": dirs,
+                "parent": parent.replace("\\", "/")}
+
+    # ---- Linux / fnOS：严格限制在 /vol* 下 ----
+    import glob
+
+    def _is_allowed(p: str) -> bool:
+        """规范化路径后必须落在某个 /vol* 卷根下。"""
+        if not p:
+            return False
+        real = os.path.realpath(p)
+        # 必须是 /vol<数字>/... 形态，且 real 本身被 /vol 卷覆盖
+        vols = sorted(v for v in glob.glob("/vol*") if os.path.isdir(v))
+        for v in vols:
+            vreal = os.path.realpath(v)
+            if real == vreal or real.startswith(vreal + "/"):
+                return True
+        return False
+
+    if not path.rstrip("/"):
+        # 根请求：只返回存储卷列表
+        vols = sorted(p for p in glob.glob("/vol*") if os.path.isdir(p))
+        if not vols:
+            raise HTTPException(status_code=404, detail="未找到任何存储卷（/vol*）")
+        return {"path": "", "dirs": [v + "/" for v in vols], "parent": ""}
+
+    clean = os.path.normpath(path.rstrip("/"))
+    # 必须先落在允许范围内，再读目录
+    if not _is_allowed(clean):
+        raise HTTPException(status_code=403,
+                           detail="仅允许访问存储卷 /vol* 下的目录")
     if not os.path.isdir(clean):
         raise HTTPException(status_code=404, detail="目录不存在")
 
     dirs = []
     try:
-        base = clean if clean.endswith(("/", "\\")) else clean + "/"
         for name in sorted(os.listdir(clean)):
-            full = base + name
-            if os.path.isdir(full) and not name.startswith("."):
-                dirs.append(full.replace("\\", "/") + "/")
+            full = os.path.join(clean, name)
+            # 跳过隐藏目录、符号链接（符号链接可能指向卷外，必须拦下）
+            if name.startswith("."):
+                continue
+            if os.path.islink(full):
+                continue
+            if os.path.isdir(full):
+                # 二次校验每个子目录的真实路径仍在 /vol* 下
+                if _is_allowed(full):
+                    dirs.append(full.replace("\\", "/") + "/")
     except PermissionError:
         raise HTTPException(status_code=403, detail="无权限访问")
 
-    # parent for the "go up" button
+    # parent：当前目录在 /vol* 下时，父目录若落到卷根就回空（不再上探到 /）
     parent = os.path.dirname(clean)
-    if not parent:
-        # reached a root: drive root on Windows, or filesystem root on Linux
-        parent = (clean[0] + ":/") if os.name == "nt" else "/"
-
+    if parent == "/" or not _is_allowed(parent):
+        parent = ""   # 卷根的「上一级」就是根请求
     return {"path": clean.replace("\\", "/") + "/",
             "dirs": dirs,
             "parent": parent.replace("\\", "/")}

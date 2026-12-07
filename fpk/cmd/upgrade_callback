@@ -2,6 +2,7 @@
 # ============================================================
 # QDD 升级后处理：重建桌面 UI 软链接、修复可执行权限；
 # 配置 / 用户 / 扫描缓存都在 TRIM_PKGVAR，升级自动保留。
+# 升级时数据目录由 root 重新创建过，必须再次交给包用户。
 # ============================================================
 APP_BASE="/var/apps/${TRIM_APPNAME:-qdd}"
 APP_DEST="${TRIM_APPDEST}"
@@ -14,4 +15,8 @@ if [ -f "${APP_BASE}/manifest" ]; then
     cp -f "${APP_BASE}/manifest" "${APP_DEST}/manifest" 2>/dev/null || true
 fi
 mkdir -p "${TRIM_PKGVAR}/data" 2>/dev/null || true
+# 升级后数据目录所有权再次交给包用户
+if [ -n "${TRIM_USERNAME}" ] && [ -n "${TRIM_GROUPNAME}" ]; then
+    chown -R "${TRIM_USERNAME}:${TRIM_GROUPNAME}" "${TRIM_PKGVAR}" 2>/dev/null || true
+fi
 exit 0
