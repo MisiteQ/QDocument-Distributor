@@ -176,6 +176,8 @@ curl --unix-socket /path/to/qdd.sock http://localhost/api/health
 
 | 版本 | 要点 |
 | --- | --- |
+| **v1.0.8** | 安全加固（飞牛审核要求）：应用不再以 root 运行（`config/privilege` `run-as=package`）；文件接口（browse / download / download_zip / zipjob / upload）统一加存储卷安全闸，真实路径必须规范化后落在 `/vol*` 卷内，禁止访问 `/`、`/etc`、`/usr`，禁止符号链接绕过 |
+| **v1.0.7** | 修正应用包名 `qdd` → `qdocumentdistributor`，与飞牛开发者中心注册名对齐（`manifest appname` / `desktop_applaunchname` / `ui/config` 入口键 / `qdocumentdistributor.sc` / `config/resource` 引用全部同步改名），消除安装时报错「安装文件不属于当前应用」 |
 | **v1.0.6** | 三处前端 / 打包修复合并：① 中继模式点「🌐 网页打开」不再硬拼 `:9585`，改为 `window.location.href`；② 保存配置不再误弹「端口已切换」引导（中继子域名不带端口，URL 又硬拼 HTTP，整段移除）；③ 修复应用中心显示版本 1.0.0 / 发布者不一致（源 `fpk/manifest` 的 `version` 行此前从未被构建脚本更新，`distributor` 也已统一 Misite齊） |
 | **v1.0.5** | 修复公网域名 + 端口打不开 —— 后端监听改为 **IPv4 / IPv6 双栈**（`AF_INET6 + IPV6_V6ONLY=0` 单 socket 同时收 IPv4 / IPv6，fnMonitor v2.6.4 同款；系统无 IPv6 自动回退 `AF_INET`） |
 | **v1.0.4** | 修复中继 / 公网打不开 —— 移植 fnMonitor 的「桌面入口数据库同步」：启动时把监听端口回写进 fnOS PostgreSQL（`appcenter.app_service` + `trim_sac.entry`），把旧套接字模式的非端口入口整体拉齐为端口模式 |

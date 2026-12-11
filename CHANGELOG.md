@@ -3,6 +3,32 @@
 版本号维护在仓库根 `VERSION`。飞牛对**同版本号覆盖安装**会走「跳过」路径并报 10016，
 因此每次发版必须递增 patch 号。
 
+## v1.0.8 — 2026-12-07
+
+### 安全加固（按飞牛开发者中心审核意见修复）
+- **应用不再以 root 运行**：新增 `fpk/config/privilege`，声明 `run-as=package`，
+  由飞牛为每个应用分配的**专用包用户**运行 Web 进程，监听 `0.0.0.0:9585`
+- **install / upgrade 回调补数据目录授权**：`install_callback` / `upgrade_callback`
+  末尾 `chown -R $TRIM_USERNAME:$TRIM_GROUPNAME $TRIM_PKGVAR`——数据目录此前由
+  特权回调以 root 创建，包用户运行后会因权限不足无法写配置 / 缓存
+- **`/api/browse` 严格限制在 `/vol*` 存储卷内**：空路径只返回 `/vol*` 卷列表
+  （不再回落到 `/`）；非空路径规范化后按 `realpath` 校验必须落在某 `/vol*` 卷下；
+  跳过符号链接（防止指向卷外）；卷根的「上一级」不再回探到 `/`
+- **文件接口统一加 `_is_inside_vol` 安全闸**：download / download_zip / zipjob
+  （创建 + worker 线程）/ upload 全部接入——真实路径不在 `/vol*` 下直接 403，
+  防止旧配置误填 `/`、`/etc` 后 download 被用来读 `/etc/shadow`
+
+## v1.0.7 — 2026-12-05
+
+### 修复
+- **飞牛开发者中心安装报错「安装文件不属于当前应用，请上传包名一致的文件」**：
+  包内 `appname=qdd` 与开发者中心注册的 `qdocumentdistributor` 不一致。
+  改名清单：`manifest appname` / `desktop_applaunchname`、
+  `app/ui/config` 桌面入口键、`fpk/qdd.sc` → `fpk/qdocumentdistributor.sc`
+  （段名同步改）、`config/resource` 的 `protocol-file` 引用
+- `developer.key` / `developer.csr` / `developer.crt` 加入 `.gitignore`
+  （敏感凭据绝不进仓库）
+
 ## v1.0.6 — 2026-10-22
 
 ### 修复
